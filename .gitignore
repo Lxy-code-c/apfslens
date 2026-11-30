@@ -2,6 +2,8 @@
 /build/
 *.exe
 *.dll
+# 例外：显式开启 webview2_memdll 构建标签时，需要把 loader DLL 放进 sdk 目录
+!src/windows/third_party/webview2/webviewloader/sdk/*/*.dll
 *.o
 *.a
 *.log

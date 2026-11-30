@@ -505,7 +505,10 @@ func safeFileName(s string) string {
 	s = strings.ReplaceAll(s, ">", "_")
 	s = strings.ReplaceAll(s, "|", "_")
 	s = strings.TrimSpace(s)
-	if s == "" {
+	// "." / ".." 本身不含被过滤字符，但拼进路径会跳出目标目录；
+	// 末尾的点和空格在 Windows 上会被静默裁掉，也可能改变最终落在哪。
+	s = strings.TrimRight(s, ". ")
+	if s == "" || s == "." || s == ".." {
 		s = "untitled"
 	}
 	return s

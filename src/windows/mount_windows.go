@@ -507,7 +507,14 @@ func unmountVolume(id string) error {
 	if rec.Letter != "" {
 		_ = unmapDrive(rec.Letter, rec.Dir)
 	}
-	_ = os.RemoveAll(rec.Dir)
+	// 后台同步协程可能还在往这个目录里的临时文件写，第一次删除经常失败。
+	// 以前用 `_ =` 把错误吞了，结果是残留目录越积越多还查不到原因。
+	if err := os.RemoveAll(rec.Dir); err != nil {
+		time.Sleep(300 * time.Millisecond)
+		if err2 := os.RemoveAll(rec.Dir); err2 != nil {
+			logf("卸载 %s：清理挂载目录失败（%v），目录保留：%s", id, err2, rec.Dir)
+		}
+	}
 	savePrefs()
 	return nil
 }

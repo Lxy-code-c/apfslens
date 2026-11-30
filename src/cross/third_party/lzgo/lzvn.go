@@ -3,8 +3,13 @@ package lzfse
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 )
+
+// maxPayloadBytes 是单个 LZVN/LZFSE 块允许的声明大小上限（64 MiB）。
+// APFS 的压缩块远小于这个值，超过就是畸形输入，不能照单分配。
+const maxPayloadBytes = 64 << 20
 
 type lzvnDecoder struct {
 	r      io.Reader
@@ -24,8 +29,23 @@ func newLzvnDecoder(r io.Reader, w io.Writer) (*lzvnDecoder, error) {
 		w: w,
 	}
 
-	if err := binary.Read(r, binary.LittleEndian, &decoder.header); err != nil {
+	// 注意：不能对 decoder.header 直接 binary.Read —— 它的字段未导出，
+	// 反射赋值会 panic（reflect.Value.SetUint using value obtained using
+	// unexported field），导致所有 LZVN 块解码失败。这里逐字段显式读。
+	var raw struct {
+		NRaw     uint32
+		NPayload uint32
+	}
+	if err := binary.Read(r, binary.LittleEndian, &raw); err != nil {
 		return nil, err
+	}
+	decoder.header.n_raw_bytes = raw.NRaw
+	decoder.header.n_payload_bytes = raw.NPayload
+
+	// 容量直接取镜像里的 u32，等于把内存分配权交给输入：0xFFFFFFFF 会让
+	// make 直接 fatal OOM（recover 也救不回来）。这里按 64 MiB 上限夹紧。
+	if decoder.header.n_payload_bytes > maxPayloadBytes {
+		return nil, fmt.Errorf("LZVN 块声明的大小 %d 超过上限 %d", decoder.header.n_payload_bytes, maxPayloadBytes)
 	}
 
 	b := make([]byte, 0, decoder.header.n_payload_bytes)
@@ -230,13 +250,25 @@ func decodeLZVNBlock(cr *cachedReader, cw *cachedWriter) error {
 }
 
 func bufferCopyMD(buf *bytes.Buffer, m, d int) error {
-	bytes := buf.Bytes()
+	if m <= 0 {
+		return nil
+	}
+	// 距离/长度都来自压缩流，必须自己校验区间：越界切片会直接 panic，
+	// 而 d 大于已输出长度时 start 会变成负数。
+	if d <= 0 || d > buf.Len() {
+		return fmt.Errorf("LZVN 回溯距离非法：d=%d, 已输出=%d", d, buf.Len())
+	}
 	start := buf.Len() - d
-	//fmt.Printf("  m=%d d=%d buf.Len=%d start=%d\n", m, d, buf.Len(), start)
-	toCopy := bytes[start : start+m]
+	if start+m > buf.Len() {
+		return fmt.Errorf("LZVN 回溯长度越界：start=%d, m=%d, 已输出=%d", start, m, buf.Len())
+	}
+	src := buf.Bytes()
+	toCopy := src[start : start+m]
 
-	if n, err := buf.Write(toCopy); n != len(toCopy) {
+	if n, err := buf.Write(toCopy); err != nil {
 		return err
+	} else if n != len(toCopy) {
+		return fmt.Errorf("LZVN 回溯写入不完整：写入 %d 字节，应为 %d", n, len(toCopy))
 	}
 
 	return nil

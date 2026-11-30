@@ -16,6 +16,19 @@ type inStream struct {
 
 // Initialize the inStream so that its accum holds between 56 and 63 bits.
 func newInStream(bits int32, payload []byte) (*inStream, error) {
+	if bits < 0 || bits > 7 {
+		return nil, fmt.Errorf("非法位宽 %d（只接受 0-7）", bits)
+	}
+	// payload 直接来自压缩流，长度可能不足 7/8 字节；先校验再切片，
+	// 否则 idx 会变成负数，切片时 panic。
+	if 0 != bits {
+		if len(payload) < 8 {
+			return nil, fmt.Errorf("压缩流剩余 %d 字节，不足 8 字节的 bitstream 尾部", len(payload))
+		}
+	} else if len(payload) < 7 {
+		return nil, fmt.Errorf("压缩流剩余 %d 字节，不足 7 字节的 bitstream 尾部", len(payload))
+	}
+
 	fs := &inStream{
 		payload: payload,
 		idx:     len(payload),

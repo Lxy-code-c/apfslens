@@ -620,6 +620,11 @@ func apfsQuickFormat(dev, sizeMB, imagePath, name, confirm string) (*taskRec, er
 	if strings.TrimSpace(confirm) != fmt.Sprintf("%d", num) {
 		return nil, fmt.Errorf("确认失败：磁盘编号不匹配")
 	}
+	// 一键抹掉是 clean + convert gpt，破坏性最强，必须和另外五个入口一样
+	// 先确认目标不是系统盘；这里以前漏了这一步。
+	if err := guardDisk(dev); err != nil {
+		return nil, err
+	}
 	t := newTask("apfsquick", dev, "apfs", name, "quick")
 	goSafe("format", func() {
 		diskOpMu.Lock()

@@ -9,6 +9,10 @@ import (
 )
 
 const (
+	// maxRawBytes 是单个 LZFSE 块允许声明的解压后大小上限（1 GiB），
+	// 防止头里的 u32 直接变成巨量分配。
+	maxRawBytes = 1 << 30
+
 	LZFSE_ENCODE_L_STATES       = 64
 	LZFSE_ENCODE_M_STATES       = 64
 	LZFSE_ENCODE_D_STATES       = 256
@@ -102,6 +106,65 @@ type lzfseV2Header struct {
 	Freq          [2 * LZFSE_N_FREQ]byte
 }
 
+// lzfseV1HeaderWire 是 lzfseV1Header 的二进制同构镜像：字段名导出，
+// 这样才能交给 encoding/binary 赋值（未导出字段会 panic）。
+type lzfseV1HeaderWire struct {
+	NRawBytes           uint32
+	NPayloadBytes       uint32
+	NLiterals           uint32
+	NMatches            uint32
+	NLiteralPayloadByte uint32
+	NLmdPayloadBytes    uint32
+	LiteralBits         uint32
+	LiteralState        [4]uint16
+	LmdBits             uint32
+	LState              uint16
+	MState              uint16
+	DState              uint16
+	LFreq               [LZFSE_ENCODE_L_SYMBOLS]uint16
+	MFreq               [LZFSE_ENCODE_M_SYMBOLS]uint16
+	DFreq               [LZFSE_ENCODE_D_SYMBOLS]uint16
+	LiteralFreq         [LZFSE_ENCODE_LITERAL_SYMBOLS]uint16
+}
+
+// readV1Header 显式解析 v1 块头（不再对未导出字段做 binary.Read）。
+func readV1Header(r io.Reader) (*lzfseV1Header, error) {
+	var w lzfseV1HeaderWire
+	if err := binary.Read(r, binary.LittleEndian, &w); err != nil {
+		return nil, err
+	}
+	h := &lzfseV1Header{
+		n_raw_bytes:             w.NRawBytes,
+		n_payload_bytes:         w.NPayloadBytes,
+		n_literals:              w.NLiterals,
+		n_matches:               w.NMatches,
+		n_literal_payload_bytes: w.NLiteralPayloadByte,
+		n_lmd_payload_bytes:     w.NLmdPayloadBytes,
+		literal_bits:            w.LiteralBits,
+		lmd_bits:                w.LmdBits,
+		l_state:                 State(w.LState),
+		m_state:                 State(w.MState),
+		d_state:                 State(w.DState),
+	}
+	for i := 0; i < 4; i++ {
+		h.literal_state[i] = State(w.LiteralState[i])
+	}
+	copy(h.l_freq[:], w.LFreq[:])
+	copy(h.m_freq[:], w.MFreq[:])
+	copy(h.d_freq[:], w.DFreq[:])
+	copy(h.literal_freq[:], w.LiteralFreq[:])
+
+	// 头里的三个长度字段决定后续的切片和丢弃字节数，先做上界校验。
+	if h.n_literal_payload_bytes > maxPayloadBytes || h.n_lmd_payload_bytes > maxPayloadBytes {
+		return nil, fmt.Errorf("LZFSE 块声明的负载大小过大（literal=%d, lmd=%d）",
+			h.n_literal_payload_bytes, h.n_lmd_payload_bytes)
+	}
+	if h.n_raw_bytes > maxRawBytes {
+		return nil, fmt.Errorf("LZFSE 块声明的解压大小过大：%d", h.n_raw_bytes)
+	}
+	return h, nil
+}
+
 func (dec *lzfseDecoder) copyMatch(m, d int) error {
 	b := make([]byte, m)
 	n, err := dec.w.ReadRelativeToEnd(b, int64(d))
@@ -135,10 +198,15 @@ func (dec *lzfseDecoder) Decode() error {
 		//fmt.Printf("0x%.16x L=%d M=%d D=%d\n", len(dec.w.buf), L, M, D)
 
 		// Literals...
+		if int(L) < 0 || literalIdx < 0 || literalIdx+int(L) > len(dec.literals) {
+			return fmt.Errorf("LZFSE 字面量越界：literalIdx=%d, L=%d", literalIdx, L)
+		}
 		b := make([]byte, L)
 		m := copy(b, dec.literals[literalIdx:literalIdx+int(L)])
-		if n, err := dec.w.Write(b); n != m {
+		if n, err := dec.w.Write(b[:m]); err != nil {
 			return err
+		} else if n != m {
+			return fmt.Errorf("LZFSE 字面量写入不完整：写入 %d，应为 %d", n, m)
 		}
 
 		literalIdx += int(L)
@@ -363,12 +431,11 @@ func decodeCompressedV2Block(r *cachedReader, w *cachedWriter) error {
 }
 
 func newLzfseV1Decoder(cr *cachedReader, w *cachedWriter) (*lzfseDecoder, error) {
-	var v1Header lzfseV1Header
-	if err := binary.Read(cr, binary.LittleEndian, &v1Header); err != nil {
+	v1Header, err := readV1Header(cr)
+	if err != nil {
 		return nil, err
-	} else {
-		return newLzfseDecoder(cr, w, &v1Header, 0)
 	}
+	return newLzfseDecoder(cr, w, v1Header, 0)
 }
 
 func newLzfseV2Decoder(cr *cachedReader, w *cachedWriter) (*lzfseDecoder, error) {

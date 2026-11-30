@@ -224,9 +224,18 @@ func openContainerLocked(r io.ReaderAt, size int64) (*apfsContainer, error) {
 	if nx.BlockSize == 0 {
 		return nil, fmt.Errorf("NXSB 块大小为 0")
 	}
-	types.BLOCK_SIZE = uint64(nx.BlockSize)
+	// NXSB 里的 block_size 同样来自镜像，不能无条件采用：go-apfs 的
+	// types.BLOCK_SIZE 是包级全局量，一个伪造的头就能把它设成 4GB，
+	// 后续 make([]byte, BLOCK_SIZE) 直接 fatal OOM（recover 兜不住）。
+	nxbs := uint64(nx.BlockSize)
+	switch nxbs {
+	case 4096, 8192, 16384, 32768, 65536:
+	default:
+		return nil, fmt.Errorf("NXSB 块大小 %d 不合法（只接受 4K 到 64K 的 2 的幂）", nxbs)
+	}
+	types.BLOCK_SIZE = nxbs
 
-	c := &apfsContainer{r: r, size: size, bs: uint64(nx.BlockSize), blockCnt: nx.BlockCount}
+	c := &apfsContainer{r: r, size: size, bs: nxbs, blockCnt: nx.BlockCount}
 
 	valid := nx
 	bestXid := uint64(obj.Hdr.Xid)
