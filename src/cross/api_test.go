@@ -67,13 +67,34 @@ func TestGuardOrigin(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("无 Origin 的本地请求被误拦：%d", rec.Code)
 	}
+
+	// Origin 用前缀比较时，端口 1234x 的其它来源会被误放行。
+	pre := httptest.NewRequest("GET", "http://127.0.0.1:1234/api/sys", nil)
+	pre.Header.Set("Origin", "http://127.0.0.1:12345")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, pre)
+	if rec.Code != 403 {
+		t.Fatalf("端口前缀相同的来源未被拦：%d", rec.Code)
+	}
+
+	// DNS rebinding：攻击者域名解析到 127.0.0.1，Host 与 Origin 自洽，
+	// 只有钉死回环 Host 才挡得住。
+	reb := httptest.NewRequest("GET", "http://rebind.evil.example:1234/api/sys", nil)
+	reb.Host = "rebind.evil.example:1234"
+	reb.Header.Set("Origin", "http://rebind.evil.example:1234")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reb)
+	if rec.Code != 403 {
+		t.Fatalf("DNS rebinding 的 Host 未被拦：%d", rec.Code)
+	}
 }
 
 // 解析 panic 不能把进程带走。
 func TestGuardRecover(t *testing.T) {
 	h := guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic("boom") }))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/sys", nil))
+	rec2 := httptest.NewRequest("GET", "http://127.0.0.1:1234/api/sys", nil)
+	h.ServeHTTP(rec, rec2)
 	if rec.Code != 500 {
 		t.Fatalf("panic 未转成 500：%d", rec.Code)
 	}
@@ -85,5 +106,20 @@ func TestURLEscape(t *testing.T) {
 	}
 	if got := urlEscape("报告.md"); !strings.HasPrefix(got, "%E6%8A%A5") {
 		t.Fatalf("中文未按 UTF-8 百分号编码：%q", got)
+	}
+}
+
+// 镜像头里的块大小来自不可信输入，必须白名单校验：
+// 4GB 这类值一旦塞进包级 types.BLOCK_SIZE，就会被用来 make 缓冲 → fatal OOM。
+func TestValidBlockSize(t *testing.T) {
+	for _, ok := range []uint64{4096, 8192, 16384, 32768, 65536} {
+		if !validBlockSize(ok) {
+			t.Fatalf("%d 应被接受", ok)
+		}
+	}
+	for _, bad := range []uint64{0, 1, 4095, 1000000, 1 << 20, 1 << 30, 1 << 32, ^uint64(0)} {
+		if validBlockSize(bad) {
+			t.Fatalf("%d 不该被接受", bad)
+		}
 	}
 }

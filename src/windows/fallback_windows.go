@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -141,9 +142,16 @@ func browserFallback(reason string) {
 			http.Error(w, "403 forbidden", http.StatusForbidden)
 			return
 		}
-		// 拒绝跨站来源，进一步降低被网页调用破坏性接口的可能
+		// 拒绝跨站来源，进一步降低被网页调用破坏性接口的可能。
+		// 必须与 Host 完全相同：只比对 http://127.0.0.1 前缀的话，
+		// http://127.0.0.1.example.com 这种域名也能混进来。
+		if !isLoopbackHost(r.Host) {
+			http.Error(w, "403 forbidden host", http.StatusForbidden)
+			return
+		}
 		if o := r.Header.Get("Origin"); o != "" {
-			if !strings.HasPrefix(o, "http://127.0.0.1") && !strings.HasPrefix(o, "http://localhost") {
+			u, perr := url.Parse(o)
+			if perr != nil || u.Scheme != "http" || !strings.EqualFold(u.Host, r.Host) {
 				http.Error(w, "403 cross-origin", http.StatusForbidden)
 				return
 			}
@@ -181,6 +189,27 @@ func browserFallback(reason string) {
 			}
 		}
 	}
+}
+
+// isLoopbackHost 判断 Host 头的主机部分是不是本机回环地址。
+// DNS rebinding 时 Host/Origin 都是攻击者自己的域名，只有钉死回环 Host 才挡得住。
+func isLoopbackHost(h string) bool {
+	if h == "" {
+		return false
+	}
+	host := h
+	if strings.HasPrefix(h, "[") {
+		if i := strings.Index(h, "]"); i > 0 {
+			host = h[1:i]
+		}
+	} else if i := strings.LastIndex(h, ":"); i >= 0 {
+		host = h[:i]
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // formatShim2 依次替换模板里的两个 %s（接口名数组、令牌）

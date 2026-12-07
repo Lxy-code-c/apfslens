@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,13 +49,45 @@ func main() {
 	select {}
 }
 
+// loopbackHost 判断 Host 头里的主机名是不是本机回环地址。
+// 光看 Origin 不够：把任意域名解析到 127.0.0.1（DNS rebinding）后，
+// 浏览器发出的 Host 与 Origin 会是攻击者自己的域名，两者自洽，
+// 只有钉死「Host 必须是 127.0.0.1 / ::1 / localhost」才能挡住。
+func loopbackHost(h string) bool {
+	if h == "" {
+		return false
+	}
+	host := h
+	if strings.HasPrefix(h, "[") { // [::1]:port
+		if i := strings.Index(h, "]"); i > 0 {
+			host = h[1:i]
+		}
+	} else if i := strings.LastIndex(h, ":"); i >= 0 {
+		host = h[:i]
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // guard 包一层：① 单个请求里的解析 panic 不能把整个进程带走；
 // ② 只接受来自本机同一页面的请求（其它网站页面上的脚本不该能读你的盘）。
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && !strings.HasPrefix(o, "http://"+r.Host) {
-			http.Error(w, "forbidden origin", http.StatusForbidden)
+		if !loopbackHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
+		}
+		// Origin 必须与 Host 完全一致（此前用 HasPrefix，端口前缀相同的
+		// 其它来源、以及 DNS rebinding 的域名都能混进来）。
+		if o := r.Header.Get("Origin"); o != "" {
+			u, perr := url.Parse(o)
+			if perr != nil || u.Scheme != "http" || !strings.EqualFold(u.Host, r.Host) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
 		}
 		defer func() {
 			if v := recover(); v != nil {

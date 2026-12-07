@@ -180,6 +180,17 @@ func openAPFSContainer(r io.ReaderAt, size int64) (*apfsContainer, error) {
 	return openContainerLocked(r, size)
 }
 
+// validBlockSize 只放行 APFS 实际会用到的块大小（4K 到 64K 的 2 的幂）。
+// 这个值来自镜像头，直接塞给包级全局 types.BLOCK_SIZE 会被用来 make 缓冲，
+// 一个伪造的 4GB 值就是不可恢复的 fatal OOM。
+func validBlockSize(bs uint64) bool {
+	switch bs {
+	case 4096, 8192, 16384, 32768, 65536:
+		return true
+	}
+	return false
+}
+
 // probeBlockSize 直接读 NXSB 头，拿到 block_size（4K/16K/64K 都有可能）。
 func probeBlockSize(r io.ReaderAt) (uint64, error) {
 	buf := make([]byte, 4096)
@@ -194,8 +205,7 @@ func probeBlockSize(r io.ReaderAt) (uint64, error) {
 		return 0, fmt.Errorf("块 0 不是 NXSB（分区偏移可能不对，或不是 APFS）")
 	}
 	bs := uint64(binary.LittleEndian.Uint32(buf[36:40]))
-	switch bs {
-	case 4096, 8192, 16384, 32768, 65536:
+	if validBlockSize(bs) {
 		return bs, nil
 	}
 	// 少数镜像头里块大小写得不对，按 4096 兜底再试
@@ -224,9 +234,17 @@ func openContainerLocked(r io.ReaderAt, size int64) (*apfsContainer, error) {
 	if nx.BlockSize == 0 {
 		return nil, fmt.Errorf("NXSB 块大小为 0")
 	}
-	types.BLOCK_SIZE = uint64(nx.BlockSize)
+	// NXSB 里的 block_size 同样来自镜像，不能无条件采用：go-apfs 的
+	// types.BLOCK_SIZE 是包级全局量，一个伪造的头就能把它设成 4GB，
+	// 后续 make([]byte, BLOCK_SIZE) 直接 fatal OOM（recover 兜不住）。
+	// 与 src/windows/apfsx.go 的校验保持一致。
+	nxbs := uint64(nx.BlockSize)
+	if !validBlockSize(nxbs) {
+		return nil, fmt.Errorf("NXSB 块大小 %d 不合法（只接受 4K 到 64K 的 2 的幂）", nxbs)
+	}
+	types.BLOCK_SIZE = nxbs
 
-	c := &apfsContainer{r: r, size: size, bs: uint64(nx.BlockSize), blockCnt: nx.BlockCount}
+	c := &apfsContainer{r: r, size: size, bs: nxbs, blockCnt: nx.BlockCount}
 
 	valid := nx
 	bestXid := uint64(obj.Hdr.Xid)
