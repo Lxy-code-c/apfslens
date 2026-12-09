@@ -69,8 +69,17 @@ func startPreviewServer() {
 		}
 		preBaseURL = "http://" + ln.Addr().String()
 
+		// 预览缓存会留到磁盘上，启动时先清掉上次没来得及删的 .part 与超过 7 天的旧文件：
+		// 原来只在内存里淘汰条目、文件永远不删，长期用下去 LOCALAPPDATA 会一直涨。
+		prunePreviewCache(7 * 24 * time.Hour)
+
 		mux := http.NewServeMux()
 		mux.HandleFunc("/f/", func(w http.ResponseWriter, r *http.Request) {
+			// 与主接口同一口径：Host 必须是回环，否则 DNS rebinding 的页面能读到带 token 的项。
+			if !isLoopbackHost(r.Host) {
+				http.Error(w, "403", http.StatusForbidden)
+				return
+			}
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/f/"), "/")
 			if len(parts) < 2 || parts[0] != preToken {
 				http.Error(w, "403", http.StatusForbidden)
@@ -92,6 +101,29 @@ func startPreviewServer() {
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 		goSafe("preview-server", func() { _ = srv.Serve(ln) })
 	})
+}
+
+// prunePreviewCache 清理预览缓存：删掉遗留的 .part 与超过 maxAge 的旧文件。
+// 目录里的文件都是本进程写出来的（名字是 hash_安全文件名），删错也只影响下一次预览重新导出。
+func prunePreviewCache(maxAge time.Duration) {
+	dir := previewCacheDir()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if strings.HasSuffix(e.Name(), ".part") || now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func previewCacheDir() string {
