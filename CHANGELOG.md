@@ -1,5 +1,12 @@
 # 变更记录
 
+## 1.0.4 · 解码器拒绝畸形流
+- **未定义 LZVN 操作码不再 panic**：`bad opcode` 以前直接 `panic("Bad LZVN opcode")`，一块损坏或恶意构造的压缩块就能带走整个进程。改为返回错误，由上层按"这块解不出"处理；
+- **解压输出加 1 GiB 上限**：`lzshim.DecodeBuffer` 用 `io.LimitReader` 限流，避免小输入解出巨量数据把内存吃光；
+- **`DecodeBuffer` 加 recover 兜底**：任何漏网的 panic 只让该块返回 `nil`，批量扫描不会被打断；
+- 新增 `decode_safety_test.go`：20000 条随机流 + 全部 256 个操作码字节，断言解码器不 panic；
+- 版本号同步到 1.0.4。
+
 ## 1.0.3 · 安全修复
 - **本地 HTTP 接口钉死回环 Host（中危）**：`guard` 原来只比较 Origin 与 Host 是否相同，攻击者用 DNS rebinding（把自有域名解析到 127.0.0.1）即可让两者同时等于攻击者域名，从而通过检查、读本机任意文件。现在 Host 必须是 `localhost` 或回环 IP，否则一律 403，再比 Origin；用例 `TestGuardRejectsRebinding` 固化两种攻击请求；
 - **NXSB 超级块块大小加白名单（中危）**：伪造 `block_size=0xFFFFFF00` 的镜像头会让 go-apfs 按 4 GB 分配，直接 `fatal error: out of memory` 退出进程（recover 也拦不住）。现只接受 4096/8192/16384/32768/65536，主超级块与检查点超级块都校验，失败不写全局变量；

@@ -17,7 +17,7 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.3"
+const appVersion = "1.0.4"
 
 func main() {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

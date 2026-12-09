@@ -9,12 +9,22 @@ import (
 	pure "apfslens.local/third_party/lzgo"
 )
 
+// maxDecodedBytes 是单块解压输出的上限：有上限才不会被"解压炸弹"拖死内存。
+const maxDecodedBytes = 1 << 30 // 1 GiB
+
 // DecodeBuffer 解码 LZFSE 流（bvx- 系列块）。
-func DecodeBuffer(src []byte) []byte {
+// 解码器内部已把畸形输入转成错误，这里再加一层 recover 兜底：任何漏网的 panic
+// 都只让这一块返回 nil，不会带走整个进程（批量扫描时尤其重要）。
+func DecodeBuffer(src []byte) (out []byte) {
 	if len(src) < 4 {
 		return nil
 	}
-	out, err := io.ReadAll(pure.NewReader(bytes.NewReader(src)))
+	defer func() {
+		if v := recover(); v != nil {
+			out = nil
+		}
+	}()
+	out, err := io.ReadAll(io.LimitReader(pure.NewReader(bytes.NewReader(src)), maxDecodedBytes))
 	if err != nil {
 		return nil
 	}

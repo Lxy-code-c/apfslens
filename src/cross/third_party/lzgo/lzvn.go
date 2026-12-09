@@ -230,7 +230,8 @@ loop:
 		case end_of_stream:
 			break loop
 		case undefined:
-			panic("Bad LZVN opcode")
+			// 压缩流里的未定义操作码属于损坏/恶意输入，不能 panic 带走整个进程。
+			return fmt.Errorf("LZVN 未定义操作码（已解码 %d 字节）", dec.buffer.Len())
 		}
 	}
 
