@@ -1,5 +1,10 @@
 # 变更记录
 
+## 1.0.3 · 安全修复
+- **本地 HTTP 接口钉死回环 Host（中危）**：`guard` 原来只比较 Origin 与 Host 是否相同，攻击者用 DNS rebinding（把自有域名解析到 127.0.0.1）即可让两者同时等于攻击者域名，从而通过检查、读本机任意文件。现在 Host 必须是 `localhost` 或回环 IP，否则一律 403，再比 Origin；用例 `TestGuardRejectsRebinding` 固化两种攻击请求；
+- **NXSB 超级块块大小加白名单（中危）**：伪造 `block_size=0xFFFFFF00` 的镜像头会让 go-apfs 按 4 GB 分配，直接 `fatal error: out of memory` 退出进程（recover 也拦不住）。现只接受 4096/8192/16384/32768/65536，主超级块与检查点超级块都校验，失败不写全局变量；
+- 版本号同步到 1.0.3。
+
 ## 1.0.2 · 仓库重排 + 并发与安全加固
 - 仓库重新组织：`src/windows/` 与 `src/cross/` 两条产品线分开，图标归到 `assets/icons/`，文档归到 `docs/`，`releases/` 目录取消（发布走 GitHub Release）；
 - 容器缓存改成**引用计数**：`openTarget` 返回释放函数，正在用的容器不会被淘汰、文件不会被关，修掉并发下随机的 "file already closed"（表现为目录空白、导出失败）；
