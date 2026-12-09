@@ -1,6 +1,6 @@
 GO ?= go
 GOTOOLCHAIN = go1.27.1
-VER ?= 1.0.4
+VER ?= 1.0.5
 GOFLAGS = -mod=mod
 
 WIN_DIR = src/windows

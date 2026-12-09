@@ -23,7 +23,22 @@ func nativeCopyExtents(dev string, partOff int64, exts []byteExtent, dst string,
 	if exe == "" {
 		return fmt.Errorf("no native module")
 	}
-	job := filepath.Join(os.TempDir(), fmt.Sprintf("apfslens_job_%d.txt", time.Now().UnixNano()))
+	// 任务文件是逐行解析的（src= / dst= / total= / ext ...），所以路径里一旦带
+	// 换行就能伪造出额外的 ext 行，把数据写到别的偏移去。NTFS 文件名允许换行字符，
+	// 路径又可能来自镜像里的条目名，这里必须先挡掉。
+	if err := checkJobPath("src", dev); err != nil {
+		return err
+	}
+	if err := checkJobPath("dst", dst); err != nil {
+		return err
+	}
+	// 用 CreateTemp 拿到不可预测的文件名并以 O_EXCL 创建，避免在 %TEMP% 里被
+	// 别人的同名文件（或预先放好的链接）抢走。
+	f, err := os.CreateTemp("", "apfslens_job_*.txt")
+	if err != nil {
+		return err
+	}
+	job := f.Name()
 	var b strings.Builder
 	b.WriteString("src=" + dev + "\n")
 	b.WriteString("dst=" + dst + "\n")
@@ -31,7 +46,13 @@ func nativeCopyExtents(dev string, partOff int64, exts []byteExtent, dst string,
 	for _, e := range exts {
 		fmt.Fprintf(&b, "ext %d %d %d\n", partOff+e.Off, e.Len, e.Dst)
 	}
-	if err := os.WriteFile(job, []byte(b.String()), 0o600); err != nil {
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		os.Remove(job)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(job)
 		return err
 	}
 	defer os.Remove(job)
@@ -80,3 +101,14 @@ func nativeExePath() string {
 }
 
 func init() { nativeCopyHook = nativeCopyExtents }
+
+// checkJobPath 拒绝会破坏任务文件行结构的路径字符（换行、回车）。
+func checkJobPath(field, v string) error {
+	if v == "" {
+		return fmt.Errorf("native copy：%s 为空", field)
+	}
+	if strings.ContainsAny(v, "\r\n") {
+		return fmt.Errorf("native copy：%s 含换行字符，拒绝写入任务文件", field)
+	}
+	return nil
+}
