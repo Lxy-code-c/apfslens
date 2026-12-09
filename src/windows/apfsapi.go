@@ -511,7 +511,33 @@ func safeFileName(s string) string {
 	if s == "" || s == "." || s == ".." {
 		s = "untitled"
 	}
+	// Windows 保留设备名（CON/PRN/AUX/NUL/COM1..9/LPT1..9）即使带扩展名也会被
+	// 重定向到设备：往 CON 写入会失败、NUL 会静默丢数据，解包结果与镜像内容不一致。
+	// APFS 侧文件名完全由镜像作者控制，这里必须挡，做法与 winiso 的 Assert-SafeFileName 一致。
+	if winReservedName(s) {
+		s = "_" + s
+	}
 	return s
+}
+
+// winReservedName 判断文件名（含扩展名形式，如 CON.txt）是否命中 Windows 设备名。
+func winReservedName(name string) bool {
+	base := name
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.TrimRight(strings.ToUpper(base), " ")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(base) == 4 {
+		p := base[:3]
+		if (p == "COM" || p == "LPT") && base[3] >= '1' && base[3] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func downloadsDir() string {

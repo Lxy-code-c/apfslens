@@ -455,19 +455,20 @@ func copyTree(v *apfsVolume, srcDir, dstDir string, snap uint64, rec *mountRec) 
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return err
 			}
+			// 子目录失败不能 continue：那样解包结果少一整棵子树，界面还显示“成功”。
 			if err := copyTree(v, joinPath(srcDir, e.Name), dst, snap, rec); err != nil {
-				continue
+				return err
 			}
 		case "file":
 			f, err := os.Create(dst)
 			if err != nil {
-				continue
+				return err
 			}
 			n, err := v.readFile(joinPath(srcDir, e.Name), snap, f)
 			f.Close()
 			if err != nil {
 				os.Remove(dst)
-				continue
+				return err
 			}
 			mountMu.Lock()
 			rec.Files++
