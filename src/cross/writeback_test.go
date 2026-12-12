@@ -80,6 +80,14 @@ func TestWriteBackOverwrite(t *testing.T) {
 	for i := range newData {
 		newData[i] = byte('A' + i%26)
 	}
+	var before bytes.Buffer
+	if _, err := v.readFile(path, 0, &before); err != nil {
+		t.Fatalf("读原内容失败：%v", err)
+	}
+	if !bytes.Equal(orig, before.Bytes()) {
+		t.Fatalf("备份内容与文件真实内容不一致：备份长度 %d（sha=%x），真实 %d（sha=%x）——备份会把盘写坏",
+			len(orig), sha256.Sum256(orig), before.Len(), sha256.Sum256(before.Bytes()))
+	}
 	if bytes.Equal(orig, newData) {
 		t.Fatal("新内容与原内容相同，测不出效果")
 	}

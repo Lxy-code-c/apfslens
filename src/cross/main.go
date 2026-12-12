@@ -17,11 +17,13 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.18"
+const appVersion = "1.0.19"
 
 func main() {
 	// 写回是破坏性操作，只提供命令行入口，且不弹窗、不开界面。
-	if os.Args[1] == "--write-back" || (len(os.Args) > 1 && os.Args[1] == "--write-back") {
+	// 注意先判长度：不带参数的启动（双击 .app / 桌面快捷方式）os.Args 只有一项，
+	// 直接取 os.Args[1] 会 panic —— 这是 GUI 版一启动就崩的原因。
+	if len(os.Args) > 1 && os.Args[1] == "--write-back" {
 		os.Exit(cliWriteBack(os.Args[2:]))
 	}
 	for i, a := range os.Args[1:] {

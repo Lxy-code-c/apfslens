@@ -146,7 +146,7 @@ func (v *apfsVolume) countBlockUsers(need map[int64]bool, use map[int64]*blockUs
 		if depth > 48 {
 			return nil
 		}
-		ents, err := v.listDir(dir, 0)
+		ents, err := v.listDirOpt(dir, 0, true)
 		if err != nil {
 			return nil // 某个目录读不出来不阻断整体扫描，它的文件只是没被计入
 		}
@@ -165,6 +165,7 @@ func (v *apfsVolume) countBlockUsers(need map[int64]bool, use map[int64]*blockUs
 					return err
 				}
 			case "file":
+				count++
 				exts, _, err := v.dataExtents(p, 0)
 				if err != nil {
 					continue
@@ -185,7 +186,6 @@ func (v *apfsVolume) countBlockUsers(need map[int64]bool, use map[int64]*blockUs
 								b.Paths = append(b.Paths, p)
 							}
 						}
-						count++
 					}
 				}
 			}
@@ -232,8 +232,27 @@ func (p *writePlan) Overwrite(rw interface {
 			if _, err := rw.WriteAt(seg, e.Off+off); err != nil {
 				return fmt.Errorf("写入第 %d 段（设备偏移 %d）失败：%w", done, e.Off+off, err)
 			}
+			done++
+		}
+	}
+	// 先落盘再回读：写完立刻读同一个句柄，读到的是页缓存，不是介质。
+	// 真出错（坏块、静默损坏）只有 Sync 之后的重读才看得见。
+	if s, ok := rw.(interface{ Sync() error }); ok {
+		if err := s.Sync(); err != nil {
+			return fmt.Errorf("落盘失败：%w", err)
+		}
+	}
+	done = 0
+	for _, e := range p.Extents {
+		part := data[e.Dst : e.Dst+e.Len]
+		for off := int64(0); off < e.Len; off += chunk {
+			n := e.Len - off
+			if n > chunk {
+				n = chunk
+			}
+			seg := part[off : off+n]
 			got := make([]byte, n)
-			if _, err := rw.ReadAt(got, e.Off+off); err != nil {
+			if _, err := io.ReadFull(io.NewSectionReader(rw, e.Off+off, n), got); err != nil {
 				return fmt.Errorf("写完回读失败：%w", err)
 			}
 			if !bytes.Equal(got, seg) {
@@ -247,16 +266,14 @@ func (p *writePlan) Overwrite(rw interface {
 
 // Original 读回当前内容，用于写前备份（调用方负责落盘）。
 func (p *writePlan) Original(r io.ReaderAt) ([]byte, error) {
+	// 必须按数据段读：文件的物理块从 e.Off 开始，不是容器偏移 0。
+	// 以前先试 ReadAt(buf, 0) —— 容器头恰好也是"文件大小"那么多字节、
+	// 且不报错，备份文件里存的其实是超级块，回滚时会把盘写坏。
 	buf := make([]byte, p.Size)
-	if _, err := r.ReadAt(buf, 0); err != nil {
-		// 逐段读，块设备不支持整段读
-		buf = buf[:0]
-		for _, e := range p.Extents {
-			tmp := make([]byte, e.Len)
-			if _, err := r.ReadAt(tmp, e.Off); err != nil {
-				return nil, err
-			}
-			buf = append(buf, tmp...)
+	for _, e := range p.Extents {
+		seg := buf[e.Dst : e.Dst+e.Len]
+		if _, err := io.ReadFull(io.NewSectionReader(r, e.Off, e.Len), seg); err != nil {
+			return nil, fmt.Errorf("备份读第 %d 字节处失败：%w", e.Dst, err)
 		}
 	}
 	if int64(len(buf)) != p.Size {
@@ -267,7 +284,7 @@ func (p *writePlan) Original(r io.ReaderAt) ([]byte, error) {
 
 // offsetWriter 给以容器为原点的写入加一个固定偏移（分区起点）。
 type offsetWriter struct {
-	f    interface {
+	f interface {
 		io.ReaderAt
 		io.WriterAt
 	}
@@ -283,4 +300,12 @@ func (o *offsetWriter) WriteAt(p []byte, off int64) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.f.WriteAt(p, o.base+off)
+}
+
+// Sync 让 Overwrite 能在回读前真正落盘（*os.File 有，包一层也要转出去）。
+func (o *offsetWriter) Sync() error {
+	if s, ok := o.f.(interface{ Sync() error }); ok {
+		return s.Sync()
+	}
+	return nil
 }

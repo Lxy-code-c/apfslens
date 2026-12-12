@@ -649,9 +649,18 @@ func (v *apfsVolume) lookup(path string, snap uint64) (types.OidT, string, error
 }
 
 func (v *apfsVolume) listDir(path string, snap uint64) ([]apfsDirEntry, error) {
+	return v.listDirOpt(path, snap, false)
+}
+
+// listDirOpt 的 showHidden 只给「克隆/硬链接引用扫描」用：普通界面必须过滤隐藏项，
+// 但写回守卫要扫全卷所有文件，漏掉隐藏文件里的克隆就可能把别人的数据写坏。
+func (v *apfsVolume) listDirOpt(path string, snap uint64, showHidden bool) ([]apfsDirEntry, error) {
 	// 命中缓存：直接把上次的结果复制一份返回（界面里反复点进点出同一个
 	// 文件夹是最高频的操作，这一层能省掉整棵 B 树的遍历）。
 	key := path + "@" + strconv.FormatUint(snap, 10)
+	if showHidden {
+		key += "#all"
+	}
 	v.cacheMu.Lock()
 	if c, ok := v.dirCache[key]; ok && time.Since(c.at) < 10*time.Second {
 		if c.err != "" {
@@ -700,7 +709,7 @@ func (v *apfsVolume) listDir(path string, snap uint64) ([]apfsDirEntry, error) {
 		name := cleanDirName(k.Name)
 		// 隐藏项（. 开头）在主列表这里就要挡掉：这条是被缓存的 entries
 		// 分支（占绝大多数情况），漏掉一处就等于“隐藏项又冒出来了”。
-		if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+		if name == "" || name == "." || name == ".." || (!showHidden && strings.HasPrefix(name, ".")) {
 			continue
 		}
 		e := apfsDirEntry{Name: name, Type: entryType(uint16(val.Flags)), Oid: types.OidT(val.FileID)}
@@ -742,7 +751,7 @@ func (v *apfsVolume) listDir(path string, snap uint64) ([]apfsDirEntry, error) {
 				continue
 			}
 			name := cleanDirName(k.Name)
-			if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") || seen[name] {
+			if name == "" || name == "." || name == ".." || (!showHidden && strings.HasPrefix(name, ".")) || seen[name] {
 				continue
 			}
 			seen[name] = true
