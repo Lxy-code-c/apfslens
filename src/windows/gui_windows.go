@@ -181,7 +181,6 @@ func bindAll(w webview2.WebView) {
 	mustBind(w, "apiApfsVolumes", s1(func(a string) string { return apiApfsVolumes(a) }))
 	mustBind(w, "apiApfsTemplateInfo", s1(func(a string) string { return apiApfsTemplateInfo(a) }))
 	mustBind(w, "apiApfsMountDrop", s1(func(a string) string { return apiApfsMountDrop(a) }))
-	mustBind(w, "apiMount", s1(func(a string) string { return apiMount(a) }))
 	mustBind(w, "apiUnmount", s1(func(a string) string { return apiUnmount(a) }))
 	mustBind(w, "apiOpen", s1(func(a string) string { return apiOpen(a) }))
 

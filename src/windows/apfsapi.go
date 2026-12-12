@@ -387,10 +387,11 @@ func parseSnap(s string) uint64 { return parseOid(s) }
 
 // 递归遍历（用于搜索 / 大文件 / 空间统计）
 type walkEntry struct {
-	Path  string
-	Size  uint64
-	Mtime int64
-	IsDir bool
+	Path   string
+	Size   uint64
+	Mtime  int64
+	IsDir  bool
+	IsLink bool // 符号链接：镜像挂载里没法原样落地，单独标记出来
 }
 
 func walkVolume(v *apfsVolume, rootPath string, snap uint64, maxEntries int, maxDepth int, fn func(e walkEntry) bool) error {
@@ -434,7 +435,8 @@ func walkVolume(v *apfsVolume, rootPath string, snap uint64, maxEntries int, max
 				continue
 			}
 			childOid := types.OidT(val.FileID)
-			isDir := entryType(uint16(val.Flags)) == "dir"
+			et := entryType(uint16(val.Flags))
+			isDir := et == "dir"
 			childPath := path
 			if childPath == "/" {
 				childPath += name
@@ -467,7 +469,7 @@ func walkVolume(v *apfsVolume, rootPath string, snap uint64, maxEntries int, max
 				}
 			}
 			count++
-			if !fn(walkEntry{Path: childPath, Size: size, Mtime: mtime, IsDir: isDir}) {
+			if !fn(walkEntry{Path: childPath, Size: size, Mtime: mtime, IsDir: isDir, IsLink: et == "link"}) {
 				return false
 			}
 			if maxEntries > 0 && count >= maxEntries {

@@ -521,10 +521,9 @@ tbody tr:hover{background:#182129}
       <!-- ===== 挂载 ===== -->
       <section class="page" data-page="mount">
         <div class="toolbar">
-          <select id="mntDev"></select>
-          <button class="btn" id="btnMount">挂载为盘符</button>
           <button class="btn ghost" id="btnMountsRefresh">刷新列表</button>
         </div>
+        <div class="hintline" style="margin:0 0 4px"><span>—</span><span>这里只列本机已有的卷。APFS 盘不在这里挂——它没有 Windows 驱动，给分区发盘符只会让资源管理器弹「需要格式化」，误点就毁数据。APFS 卷请在「读取 APFS」页的卷卡上点「挂载到此电脑」。</span></div>
         <div class="tbl">
           <table>
             <thead><tr><th style="width:32%">挂载点</th><th style="width:14%">文件系统</th><th style="width:28%">容量 / 可用</th><th style="width:12%">读写</th><th style="width:14%">操作</th></tr></thead>
@@ -578,7 +577,6 @@ const api = {
   apfsUnlock: (d,o,p,f) => HAS_APP ? window.apiApfsUnlock(d,o,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{unlocked:true}})),
   apfsDownload: (d,o,i,p,sn) => HAS_APP ? window.apiApfsDownload(d,o,i,p,sn||"") : Promise.resolve(JSON.stringify({ok:true,data:{path:"C:\\Users\\me\\Downloads\\file",size:734003200}})),
   mounts: () => HAS_APP ? window.apiMounts() : Promise.resolve(JSON.stringify({ok:true,data:MOCK.mounts})),
-  mount: d => HAS_APP ? window.apiMount(d) : Promise.resolve(JSON.stringify({ok:true,data:{target:"E:"}})),
   unmount: t => HAS_APP ? window.apiUnmount(t) : Promise.resolve(JSON.stringify({ok:true,data:{target:t}})),
   open: p => HAS_APP ? window.apiOpen(p) : Promise.resolve(JSON.stringify({ok:true,data:{path:p}})),
   elevate: () => HAS_APP ? window.apiElevate() : Promise.resolve(JSON.stringify({ok:true,data:{elevated:true}}))
@@ -758,8 +756,6 @@ function fillDevices(){
   const opts=(S.scan.disks||[]).filter(d=>!d.system).map(d=>
     '<option value="'+esc(d.path)+'">'+esc((d.model||d.name)+" · "+fmtBytes(d.size))+'</option>').join("");
   $("#fmtDev").innerHTML=opts||'<option value="">无可用设备</option>';
-  $("#mntDev").innerHTML=(S.scan.disks||[]).map(d=>
-    '<option value="'+esc(d.path)+'">'+esc((d.model||d.name)+" · "+fmtBytes(d.size))+'</option>').join("");
 }
 function updatePreview(){
   const dev=$("#fmtDev").value; const d=(S.scan.disks||[]).find(x=>x.path===dev);
@@ -1655,10 +1651,7 @@ async function loadMounts(){
     });
   }catch(e){ toast(e.message,"err"); }
 }
-$("#btnMount").addEventListener("click",async()=>{
-  const dev=$("#mntDev").value; if(!dev) return;
-  try{ const r=await call(api.mount,dev); toast("已挂载为 "+r.target,"ok"); loadMounts(); }catch(e){ toast(e.message,"err"); }
-});
+
 async function loadApfsMounts(){
   try{
     const ms=(await call(api.apfsMounts))||[];

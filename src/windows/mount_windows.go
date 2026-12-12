@@ -270,6 +270,7 @@ func mountVolume(dev string, offset int64, oid uint64, letter, snap string) (*mo
 
 	var volName string
 	var total int
+	var volUsed uint64
 	var topDirs, topFiles []string
 	err := withAPFS(dev, offset, 0, oid, func(c *apfsContainer) error {
 		v, err := findVolume(c, oid)
@@ -277,6 +278,7 @@ func mountVolume(dev string, offset int64, oid uint64, letter, snap string) (*mo
 			return err
 		}
 		volName = v.Name
+		volUsed = v.Used
 		entries, err := v.listDir("/", parseSnap(snap))
 		if err == nil {
 			total = len(entries)
@@ -292,6 +294,19 @@ func mountVolume(dev string, offset int64, oid uint64, letter, snap string) (*mo
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// 「挂到本机」的实质是把卷内数据整份复制到本机磁盘再映射盘符，
+	// 所以必须先按卷的实际占用量核对剩余空间：以前只有复制途中「低于 1GB 就停」，
+	// 一个 200GB 的卷挂上去会把 C 盘写满才报错。这里提前拒绝，并给出可读的数字。
+	need := int64(volUsed)
+	if free, ok := freeSpaceOf(appDataDir()); ok {
+		const margin = int64(512) << 20
+		if need > 0 && free < need+margin {
+			return nil, fmt.Errorf("镜像挂载要先把卷内约 %s 复制到本机，当前盘只剩 %s（还需预留 %s）。"+
+				"请改用「导出单个文件或目录」，或先腾出空间再挂载",
+				humanBytes(need), humanBytes(free), humanBytes(margin))
+		}
 	}
 
 	id := newMountID()
@@ -323,23 +338,31 @@ func mountVolume(dev string, offset int64, oid uint64, letter, snap string) (*mo
 func syncMount(rec *mountRec) {
 	// 先一次性拿到完整清单，再逐个文件复制：每步只占一次短锁，
 	// 避免后台复制把接口调用全部堵住（否则切页面会像卡死）。
-	var files []string
+	var files []walkEntry
 	var dirs []string
+	var links int
+	var usedBytes uint64
 	err := withAPFS(rec.Device, rec.Offset, 0, rec.FsOid, func(c *apfsContainer) error {
 		v, err := findVolume(c, rec.FsOid)
 		if err != nil {
 			return err
 		}
+		usedBytes = v.Used
 		if rec.Volume == "" {
 			mountMu.Lock()
 			rec.Volume = v.Name
 			mountMu.Unlock()
 		}
 		return walkVolume(v, "/", parseSnap(rec.Snap), 800000, 48, func(e walkEntry) bool {
-			if e.IsDir {
+			// 符号链接在 Windows 上要管理员或开发者模式才能建，且指向 macOS 路径，
+			// 落地没有意义。不静默丢：单独计数，复制结束后写进提示。
+			switch {
+			case e.IsDir:
 				dirs = append(dirs, e.Path)
-			} else {
-				files = append(files, e.Path)
+			case e.IsLink:
+				links++
+			default:
+				files = append(files, e)
 			}
 			return true
 		})
@@ -362,7 +385,8 @@ func syncMount(rec *mountRec) {
 	usedMu := &sync.Mutex{}
 	usedDst := map[string]int{}
 	failed := 0
-	for i, f := range files {
+	for i, fe := range files {
+		f := fe.Path
 		mountMu.Lock()
 		dead := rec.dead
 		mountMu.Unlock()
@@ -372,10 +396,15 @@ func syncMount(rec *mountRec) {
 		// 镜像复制会真的占本机磁盘。剩余空间不足就先停下并说明，
 		// 不能把用户 C 盘塞满（以前没有任何保护）。
 		if i%8 == 0 {
-			if free, ok := freeSpaceOf(rec.Dir); ok && free < 1<<30 {
+			mountMu.Lock()
+			copied := rec.Bytes
+			mountMu.Unlock()
+			left := int64(usedBytes) - copied
+			if free, ok := freeSpaceOf(rec.Dir); ok && left > 0 && free < left+(64<<20) {
 				mountMu.Lock()
 				rec.State = "partial"
-				rec.Err = fmt.Sprintf("本机剩余空间不足 1GB，已停止复制（已复制 %d 个文件）", rec.Files)
+				rec.Err = fmt.Sprintf("本机剩余空间不足（还要 %s，只剩 %s），已复制 %d 个文件",
+					humanBytes(left), humanBytes(free), rec.Files)
 				mountMu.Unlock()
 				savePrefs()
 				return
@@ -418,6 +447,12 @@ func syncMount(rec *mountRec) {
 			rec.Files++
 			rec.Bytes += n
 			mountMu.Unlock()
+			// 保留原修改时间：备份场景里时间戳是判断「哪份更新」的唯一依据，
+			// 全写成复制当刻会把卷内文件的先后顺序抹平。
+			if fe.Mtime > 0 {
+				mt := time.Unix(fe.Mtime, 0)
+				_ = os.Chtimes(dst, mt, mt)
+			}
 			_ = os.Chmod(dst, 0o444)
 			return nil
 		}
@@ -432,13 +467,17 @@ func syncMount(rec *mountRec) {
 		}
 	}
 	mountMu.Lock()
+	var notes []string
 	if failed > 0 {
 		rec.State = "partial"
-		rec.Err = fmt.Sprintf("%d 个文件复制失败（已成功 %d 个）", failed, rec.Files)
+		notes = append(notes, fmt.Sprintf("%d 个文件复制失败（已成功 %d 个）", failed, rec.Files))
 	} else {
 		rec.State = "ready"
-		rec.Err = ""
 	}
+	if links > 0 {
+		notes = append(notes, fmt.Sprintf("%d 个符号链接未复制（Windows 上无法原样落地，需要时请用导出）", links))
+	}
+	rec.Err = strings.Join(notes, "；")
 	mountMu.Unlock()
 	savePrefs()
 }

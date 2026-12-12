@@ -902,40 +902,33 @@ func apiMounts() string {
 	return jok(out)
 }
 
-func apiMount(dev string) string {
-	if !isAdmin() {
-		return jerr("需要管理员权限")
-	}
-	letter := pickLetter()
-	if letter == "" {
-		return jerr("没有空闲盘符")
-	}
-	num := diskNumberOf(dev)
-	script := fmt.Sprintf(`$p=Get-Disk -Number %d | Get-Partition | Where-Object { $_.Type -ne 'Reserved' } | Select-Object -First 1; if(-not $p){ throw '没有可用分区' }; Set-Partition -DiskNumber %d -PartitionNumber $p.PartitionNumber -NewDriveLetter %s; Write-Output "$($p.PartitionNumber)|%s"`, num, num, letter, letter)
-	out, err := runPS(script)
-	if err != nil {
-		return jerr(fmt.Sprintf("分配盘符失败：%v %s", err, out))
-	}
-	return jok(map[string]any{"target": letter + ":"})
-}
-
+// apiMount 曾经给「物理 APFS 分区」直接分配盘符（Set-Partition）。
+// 这条路径是错的，而且是数据毁灭性的：Windows 不认识 APFS，
+// 盘符一出现资源管理器就会弹「使用驱动器前需要格式化」，用户点确定就把
+// 分区表/文件系统覆盖了。真正的挂载走 api.apfsMount（镜像复制 + 盘符映射），
+// 这里保留函数名只为挡住旧入口，永不分配盘符。
 func apiUnmount(target string) string {
-	if !isAdmin() {
-		return jerr("需要管理员权限")
-	}
-	t := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(target), ":"))
-	if len(t) != 1 {
+	t := normLetter(target)
+	if t == "" {
 		return jerr("盘符格式：E:")
 	}
-	if t == "C" || t == "A" || t == "B" {
-		return jerr("C:/A:/B: 不允许卸载")
-	}
-	out, err := runPS(fmt.Sprintf(`mountvol %s: /p`, t))
-	if err != nil {
-		// 退回到 Remove-PartitionAccessPath
-		if o2, e2 := runPS(fmt.Sprintf(`$v=Get-Volume -DriveLetter %s; if($v){ Remove-PartitionAccessPath -DiskNumber $v.DiskNumber -PartitionNumber $v.PartitionNumber -AccessPath "%s:\" }`, t, t)); e2 != nil {
-			return jerr(fmt.Sprintf("卸载失败：%v %s %s", err, out, o2))
+	// 只允许卸载本程序自己映射出来的镜像目录盘符。
+	// 以前这里对任何盘符都跑 `mountvol X: /p`，等于给了程序一个"强制摘掉任意外接盘
+	// 卷挂载"的能力：E: 上正插着 U 盘时会被卸挂，写到一半的数据就断了。
+	mountMu.Lock()
+	var rec *mountRec
+	for _, r := range mountRecs {
+		if r.Letter == t {
+			rec = r
+			break
 		}
+	}
+	mountMu.Unlock()
+	if rec == nil {
+		return jerr(fmt.Sprintf("%s: 不是 ApfsLens 创建的镜像盘符，拒绝卸载（只卸载「挂载到此电脑」产生的盘符）", t))
+	}
+	if err := unmountVolume(rec.ID); err != nil {
+		return jerr(fmt.Sprintf("卸载失败：%v", err))
 	}
 	return jok(map[string]any{"target": t + ":"})
 }

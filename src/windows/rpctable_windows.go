@@ -27,7 +27,6 @@ func rpcTable() map[string]func([]string) string {
 		"apiApfsVolumes":      func(a []string) string { return apiApfsVolumes(get(a, 0)) },
 		"apiApfsTemplateInfo": func(a []string) string { return apiApfsTemplateInfo(get(a, 0)) },
 		"apiApfsMountDrop":    func(a []string) string { return apiApfsMountDrop(get(a, 0)) },
-		"apiMount":            func(a []string) string { return apiMount(get(a, 0)) },
 		"apiUnmount":          func(a []string) string { return apiUnmount(get(a, 0)) },
 		"apiOpen":             func(a []string) string { return apiOpen(get(a, 0)) },
 		"apiApfsInfo": func(a []string) string {

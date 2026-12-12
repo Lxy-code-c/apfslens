@@ -48,6 +48,10 @@ make native     # Windows 辅助引擎（需要 mingw-w64，可选）
 go run ./tools/mk-test-image -src test.dmg -out /tmp/apfs.img
 ```
 
+## 与 Paragon / MacDrive 的差别
+
+同一件事做不到的部分直说：本项目的「挂载」是把卷复制成本地目录再映射盘符（`DefineDosDevice`/`subst`，无驱动），不是文件系统挂载，所以占等量磁盘、丢符号链接与资源叉；只读，不能往 APFS 里写入。换来的是免费、单 exe、不装驱动、不签内核驱动、三个架构都能跑。详细边界见 [docs/USAGE.md](docs/USAGE.md#挂载到底是什么意思)。
+
 ## 版本
 
 语义化版本：`1.0.0` → `1.0.1` → `1.0.2` …… 每个版本都有 GitHub Release 与 [CHANGELOG](CHANGELOG.md) 记录。
