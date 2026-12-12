@@ -13,8 +13,8 @@ func TestParseRange(t *testing.T) {
 		{"bytes=0-99", 0, 99, true},
 		{"bytes=100-", 100, 999, true},
 		{"bytes=-50", 950, 999, true},
-		{"bytes=-1000", 0, 999, true},  // 后缀超过长度 → 全段
-		{"bytes=-0", 0, 0, false},      // 语法上无意义
+		{"bytes=-1000", 0, 999, true}, // 后缀超过长度 → 全段
+		{"bytes=-0", 0, 0, false},     // 语法上无意义
 		{"bytes=999-1000", 999, 999, true},
 		{"bytes=1000-", 0, 0, false},   // 起点越界
 		{"bytes=50-10", 0, 0, false},   // 反向
@@ -38,10 +38,10 @@ func TestParseRange(t *testing.T) {
 
 func TestHrefEscaping(t *testing.T) {
 	cases := map[string]string{
-		"/a.txt":        "/a.txt",
+		"/a.txt":      "/a.txt",
 		"/目录/a b.txt": "/%E7%9B%AE%E5%BD%95/a%20b.txt",
-		"/x#y.txt":      "/x%23y.txt",
-		"/q?.txt":       "/q%3F.txt",
+		"/x#y.txt":    "/x%23y.txt",
+		"/q?.txt":     "/q%3F.txt",
 	}
 	for in, want := range cases {
 		if got := hrefOf(in, false); got != want {
@@ -69,4 +69,63 @@ func TestApfsPathTraversal(t *testing.T) {
 	if got := apfsPathOf(""); got != "/" {
 		t.Fatalf("空路径应为根，得到 %q", got)
 	}
+}
+
+// 模糊测试：Range 头来自网络，任何字节组合都不能 panic 或返回越界区间。
+func FuzzParseRange(f *testing.F) {
+	for _, s := range []string{"bytes=0-1", "bytes=-5", "bytes=5-", "bytes=1-2,3-4", "bytes=abc", "bytes=99999999999999999999-"} {
+		f.Add(s, int64(1000))
+	}
+	f.Fuzz(func(t *testing.T, h string, size int64) {
+		if size < 0 {
+			size = -size
+		}
+		s, e, ok := parseRange(h, size)
+		if !ok {
+			return
+		}
+		if size <= 0 {
+			t.Fatalf("size=%d 时不应接受 Range %q", size, h)
+		}
+		if s < 0 || e < s || e >= size {
+			t.Fatalf("区间越界：%q size=%d → %d..%d", h, size, s, e)
+		}
+	})
+}
+
+// 路径同样来自网络：不能因为奇怪编码 panic。
+func FuzzApfsPath(f *testing.F) {
+	for _, s := range []string{"/", "/a", "/a/../b", "/%2e%2e", "/a//b", "/\x00"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, p string) {
+		got := apfsPathOf(p)
+		if got == "" {
+			return
+		}
+		for _, seg := range splitPathSegs(got) {
+			if seg == ".." {
+				t.Fatalf("穿越段漏网：%q → %q", p, got)
+			}
+		}
+	})
+}
+
+func splitPathSegs(p string) []string {
+	var out []string
+	cur := ""
+	for _, c := range p {
+		if c == '/' {
+			if cur != "" {
+				out = append(out, cur)
+				cur = ""
+			}
+			continue
+		}
+		cur += string(c)
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
 }

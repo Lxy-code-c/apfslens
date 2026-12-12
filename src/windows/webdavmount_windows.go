@@ -138,7 +138,12 @@ func netUsePath(url, user, pass string, letter string) error {
 	// 顺序写错的话 net.exe 会把密码当成下一台设备名，报「网络名不再可用」。
 	out, err := runHidden(netExe, "use", strings.ToUpper(letter)+":", url, pass, "/user:"+user, "/persistent:no")
 	if err != nil {
-		return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(string(out))
+		// 1219 = 同一服务器已有不同凭据的会话，85 = 本地设备名已在使用
+		if strings.Contains(msg, "1219") || strings.Contains(msg, "85") {
+			msg += "（提示：先 net use " + strings.ToUpper(letter) + ": /delete 清掉旧连接再试）"
+		}
+		return fmt.Errorf("%v %s", err, msg)
 	}
 	return nil
 }
@@ -189,7 +194,10 @@ func apiWebdavMount(dev string, off int64, oid uint64, letter string, volName st
 		return jerr("盘符必须是 D–Z 单个字母")
 	}
 	if driveVisible(letter) {
-		return jerr("盘符 " + letter + ": 已被占用")
+		// 盘符可见但不是我们映射的：可能是上次异常退出留下的残影，也可能是用户的
+		// 网络盘/U 盘。不去擅自删别人的映射，但要把怎么办说清楚。
+		return jerr("盘符 " + letter + ": 已被占用（可能是上次异常退出的残留映射，或你已有的网络盘）。" +
+			"在资源管理器里断开它，或执行 net use " + letter + ": /delete 后再试")
 	}
 
 	davMountMu.Lock()
@@ -304,6 +312,10 @@ func closeAllDavMounts() {
 	for _, m := range list {
 		netDelete(m.Letter)
 		if m.srv != nil {
+			// 退出时给正在读文件的客户端几秒钟收尾，不要一刀切断
+			ctx, cancel := contextWithTimeout(2 * time.Second)
+			_ = m.srv.Shutdown(ctx)
+			cancel()
 			_ = m.srv.Close()
 		}
 	}

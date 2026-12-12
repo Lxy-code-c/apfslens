@@ -1,3 +1,10 @@
+## 1.0.18
+- 盘符被占用时给出可操作提示：以前只说"已被占用"，现在说明可能是上次异常退出的残留映射或用户自己的网络盘，并给出 `net use X: /delete` 的处理办法。
+- `net use` 失败信息里识别 1219（同服务器不同凭据的旧会话）与 85（本地设备名已用），直接附上清理命令，少让用户自己猜。
+- 退出时先给 WebDAV 服务器 2 秒优雅关停再强制关闭：正在资源管理器里复制文件的客户端不会被一刀切断。
+- 新增模糊测试：`FuzzParseRange`（30 万次输入，任何 Range 头不得 panic 或产出越界区间）、`FuzzApfsPath`（路径编码不得漏过 `..`）；各跑 20 秒通过。
+- 复测：cross `go vet` 干净、linux/macOS 四个目标编译通过；Windows x64/x86/arm64 `go vet` 干净；真实 10 MB 容器 E2E 全通过（401/OPTIONS/PROPFIND miss/GET sha256 与源文件一致 2677 字节/Range 206/非法 Range 200/304/PUT 405/`--path-as-is` 三种穿越 400/HEAD 200）。
+
 ## 1.0.17
 - Windows 侧 WebDAV 与 cross 侧对齐：`PROPFIND` 目录列表走 `listDirT`，同样回 `X-Dav-Cache: hit|miss`；两侧行为一致，真机排查不用怀疑"是不是 Windows 那份没缓存"。
 - Basic 鉴权改成定长时间比较（`crypto/subtle`）：两侧同步。密码比对不再泄漏"前几位对了"的时间差。
