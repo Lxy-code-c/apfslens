@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +37,10 @@ const maxOpen = 4
 // 容器里的 SectionReader 指向 file，所以只要还有请求在用（refs>0），
 // 这个条目就不能被淘汰、file 也不能关 —— 否则并发时会出现
 // "file already closed"，表现为随机读失败/列表空白。
-func openTarget(path string, off int64, size int64) (*apfsContainer, func(), error) {
-	key := fmt.Sprintf("%s@%d:%d", path, off, size)
+func openTarget(path string, off int64, size int64, pass string) (*apfsContainer, func(), error) {
+	// 密码不落进缓存键里，只放它的指纹：同一个文件同一密码复用解析结果，
+	// 换成别的密码就是另一条缓存，互不串味。
+	key := fmt.Sprintf("%s@%d:%d#%s", path, off, size, passFingerprint(pass))
 	cacheMu.Lock()
 	if o, ok := cache[key]; ok && o.refs >= 0 {
 		o.used = time.Now()
@@ -58,11 +62,18 @@ func openTarget(path string, off int64, size int64) (*apfsContainer, func(), err
 		cacheMu.Unlock()
 		return nil, nil, errors.New("无法获取大小，请确认路径是可访问的磁盘或镜像文件")
 	}
-	c, err := openAPFSContainer(io.NewSectionReader(f, off, size), size)
-	if err != nil {
+	var c *apfsContainer
+	var err2 error
+	if pass != "" {
+		// 有密码就走 FileVault 解锁：容器元数据是密文，直接解析必然失败
+		c, err2 = unlockContainer(f, size, pass)
+	} else {
+		c, err2 = openAPFSContainer(io.NewSectionReader(f, off, size), size)
+	}
+	if err2 != nil {
 		f.Close()
 		cacheMu.Unlock()
-		return nil, nil, err
+		return nil, nil, err2
 	}
 	evictIdle()
 	cache[key] = &openVol{key: key, file: f, c: c, used: time.Now(), refs: 1}
@@ -190,7 +201,7 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 
 func handleVolumes(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"))
+	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"), r.URL.Query().Get("pass"))
 	if err != nil {
 		jerr(w, err)
 		return
@@ -217,7 +228,7 @@ func findVol(c *apfsContainer, oid uint64) (*apfsVolume, error) {
 
 func handleList(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"))
+	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"), r.URL.Query().Get("pass"))
 	if err != nil {
 		jerr(w, err)
 		return
@@ -258,7 +269,7 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 
 func handleDownload(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"))
+	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"), r.URL.Query().Get("pass"))
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -313,7 +324,7 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 		jerr(w, errors.New("请输入搜索关键词"))
 		return
 	}
-	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"))
+	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"), r.URL.Query().Get("pass"))
 	if err != nil {
 		jerr(w, err)
 		return
@@ -357,7 +368,7 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 
 func handleSnaps(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"))
+	c, rel, err := openTarget(path, qInt(r, "off"), qInt(r, "size"), r.URL.Query().Get("pass"))
 	if err != nil {
 		jerr(w, err)
 		return
@@ -382,4 +393,13 @@ func handleSnaps(w http.ResponseWriter, r *http.Request) {
 
 func handleSys(w http.ResponseWriter, r *http.Request) {
 	jok(w, map[string]any{"os": runtimeGOOS(), "arch": runtimeGOARCH(), "version": appVersion})
+}
+
+// passFingerprint 把密码折成 8 字节十六进制，只用于缓存键，不写盘、不打日志。
+func passFingerprint(pass string) string {
+	if pass == "" {
+		return "-"
+	}
+	h := sha256.Sum256([]byte(pass))
+	return hex.EncodeToString(h[:8])
 }

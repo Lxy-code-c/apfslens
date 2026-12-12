@@ -44,14 +44,18 @@ func unlockContainer(dev string, offset, size int64, pass string, oidHint uint64
 	//   3) 块 0 + checkpoint 描述区走明文
 	var c *apfsContainer
 	var cErr error
-	sp := &splicedReader{raw: d, dec: dec, plainBlocks: 1}
+	bs := int64(4096)
+	if got, perr := probeBlockSize(d); perr == nil && got > 0 {
+		bs = int64(got)
+	}
+	sp := &splicedReader{bs: bs, raw: d, dec: dec, plainBlocks: 1}
 	c, err = openAPFSContainer(sp, size)
 	if err != nil {
 		cErr = err
 		c, err = openAPFSContainer(dec, size)
 		if err != nil {
 			cErr = fmt.Errorf("%v / 全解密直读：%v", cErr, err)
-			sp2 := &splicedReader{raw: d, dec: dec, plainBlocks: 1}
+			sp2 := &splicedReader{bs: bs, raw: d, dec: dec, plainBlocks: 1}
 			if nxRaw, e := types.ReadObj(d, 0); e == nil {
 				base := reflectUint(nxRaw.Body, "XpDescBase")
 				cnt := reflectUint(nxRaw.Body, "XpDescBlocks") &^ (1 << 31)
@@ -109,7 +113,15 @@ func installUnlocked(dev string, offset int64, res *unlockResult) {
 }
 
 // splicedReader：块 0（和 checkpoint 描述区）走明文，其余走解密视图。
+//
+// 必须按「整块读再切」的方式实现：go-fde 的 Device.ReadAt 只接受扇区对齐的
+// 长度（XTS 逐 512B 扇区做），直接透传一个 100 字节的跨块读会得到
+// "length is not a multiple of sector size"；而按起点块号整段选源，
+// 跨明文/密文边界时会读错字节。两个问题都会让「解锁后能看、但导出个别
+// 文件报错」这种毛病出现。
 type splicedReader struct {
+	pb          []byte // 复用的整块缓冲
+	bs          int64  // 容器块大小（4K~64K，来自 NXSB）
 	raw         io.ReaderAt
 	dec         io.ReaderAt
 	plainBlocks int64
@@ -118,13 +130,37 @@ type splicedReader struct {
 }
 
 func (s *splicedReader) ReadAt(p []byte, off int64) (int, error) {
-	bs := int64(types.BLOCK_SIZE)
+	bs := s.bs
 	if bs <= 0 {
 		bs = 4096
 	}
-	blk := off / bs
-	if blk < s.plainBlocks || (s.plainCount > 0 && blk >= s.plainFrom && blk < s.plainFrom+s.plainCount) {
-		return s.raw.ReadAt(p, off)
+	if len(s.pb) != int(bs) {
+		s.pb = make([]byte, bs)
 	}
-	return s.dec.ReadAt(p, off)
+	total := 0
+	for total < len(p) {
+		cur := off + int64(total)
+		blk := cur / bs
+		inBlk := cur % bs
+		need := int64(len(p) - total)
+		want := bs - inBlk
+		if need < want {
+			want = need
+		}
+		blkStart := blk * bs
+		src := s.dec
+		if blk < s.plainBlocks || (s.plainCount > 0 && blk >= s.plainFrom && blk < s.plainFrom+s.plainCount) {
+			src = s.raw
+		}
+		n, err := src.ReadAt(s.pb, blkStart)
+		if n < int(inBlk)+int(want) {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return total, err
+		}
+		copy(p[total:total+int(want)], s.pb[inBlk:inBlk+want])
+		total += int(want)
+	}
+	return total, nil
 }

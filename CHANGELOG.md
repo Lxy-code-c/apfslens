@@ -1,4 +1,9 @@
-# 变更记录
+## 1.0.10
+- **解锁后读文件会串味（高危，数据正确性）**：`splicedReader` 原来按「请求起点所在的块」给整段选源，一次跨过明文/密文边界的读会整段用错来源；同时又把调用方长度直接透传给 go-fde，而它的 XTS 是逐 512 B 扇区做的，非扇区对齐会报 `length is not a multiple of sector size 512`。现在改成**整块读再切**，块长取 NXSB 的 `block_size`（4K~64K）。这个缺陷在 Linux 侧单元测试里被真实触发过（4088 起读 8 字节）。
+- **FileVault 解锁推广到 Linux / macOS**：keybag → KEK → VEK → AES-XTS → 明文/密文拼接这一层改成平台无关实现，三平台同一套；加密卷卡片上给「输入密码解锁」，密码只在本进程内存里，不落盘、不进缓存键（缓存键只放密码的 8 字节指纹）。
+- **解锁链路第一次有测试**：用 go-fde 造真实加密容器（keybag + XTS 密文），验证正确密码解出明文、错误密码必失败、盘上确实是密文、跨块不串味四条。
+- **拿真实 APFS 容器回归解析器**：go-apfs 仓库的 `testdata/test.dmg`（Apple 工具生成）抽出裸镜像，卷 `TEST`、根目录 `README.md`（2677 B）、搜索全通。
+- 版本 1.0.10。
 
 ## 1.0.9
 - **移除高危入口**：`rpc_windows.go` 里有个 `apiMount(dev)`，用 `Set-Partition` 直接给物理 APFS 分区分配盘符。Windows 没有 APFS 驱动，盘符一挂上资源管理器就弹「需要格式化」，误点一次整个卷就没了。该函数与它的 `window.apiMount` 绑定、「挂载」页的 `#btnMount` 按钮已一并删除；挂载页现在只列本机已有卷，并明确指向 APFS 页的「挂载到此电脑」。
