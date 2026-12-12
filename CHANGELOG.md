@@ -1,3 +1,9 @@
+## 1.0.17
+- Windows 侧 WebDAV 与 cross 侧对齐：`PROPFIND` 目录列表走 `listDirT`，同样回 `X-Dav-Cache: hit|miss`；两侧行为一致，真机排查不用怀疑"是不是 Windows 那份没缓存"。
+- Basic 鉴权改成定长时间比较（`crypto/subtle`）：两侧同步。密码比对不再泄漏"前几位对了"的时间差。
+- `net use` 失败（含自动修 WebClient 后重试仍失败）时先 `net delete` 掉可能残留的半条映射再报错，不留一个打不开的死盘符。
+- 复测：cross 全量用例通过；Windows `go vet` 干净、x64 编译通过；真实 10 MB 容器上新增 E2E —— 错误用户名 401、`HEAD` 带 Content-Length/ETag、非法 Range 回 200 整段、`Depth: 0` 只 1 条响应、GET 目录 404、DELETE 405、缓存 5 秒过期后重新 miss、8 并发 GET 校验和一致、4 个并发 Range 与整段切片逐字节吻合。
+
 ## 1.0.16
 - **修 `net use` 参数顺序（Windows 映射盘符失败的直接原因之一）**：`net use <盘符> <地址> <密码> /user:<用户>` 的密码必须写在
   `/user` 之前。原顺序把密码当成下一台设备名，`net.exe` 会回「网络名不再可用」。已按官方语法改正，并在代码里注明原因。

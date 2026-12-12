@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -88,7 +89,7 @@ func (h *davHandler) authorized(r *http.Request) bool {
 	if !ok || u != h.user {
 		return false
 	}
-	return p == h.token
+	return subtle.ConstantTimeCompare([]byte(p), []byte(h.token)) == 1
 }
 
 func (h *davHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

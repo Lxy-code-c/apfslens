@@ -224,6 +224,8 @@ func apiWebdavMount(dev string, off int64, oid uint64, letter string, volName st
 	if err := netUsePath(url, "apfslens", tok, letter); err != nil {
 		note = startWebClient()
 		if err2 := netUsePath(url, "apfslens", tok, letter); err2 != nil {
+			// 失败时可能已经建了半条映射，删干净再报错，别把盘符留成"打不开的死盘"
+			netDelete(letter)
 			_ = srv.Close()
 			msg := "映射盘符失败：" + err2.Error()
 			if len(note) > 0 {

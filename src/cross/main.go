@@ -17,7 +17,7 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.16"
+const appVersion = "1.0.17"
 
 func main() {
 	// 写回是破坏性操作，只提供命令行入口，且不弹窗、不开界面。

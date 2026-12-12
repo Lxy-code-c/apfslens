@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/xml"
 	"fmt"
 	"net/http"
@@ -55,15 +56,21 @@ func newDavHandler(back *davBackend, user, token string) *davHandler {
 
 // listDir 带 5 秒缓存；超过上限就整表清空（目录列表很小，不值得做 LRU）。
 func (h *davHandler) listDir(path string) ([]apfsDirEntry, error) {
+	ents, _, err := h.listDirT(path)
+	return ents, err
+}
+
+// listDirT 额外返回是否命中缓存，供 X-Dav-Cache 头使用（与 cross 侧保持一致）。
+func (h *davHandler) listDirT(path string) ([]apfsDirEntry, bool, error) {
 	h.mu.Lock()
 	if e, ok := h.cache[path]; ok && time.Since(e.at) < davCacheTTL {
 		h.mu.Unlock()
-		return e.ents, nil
+		return e.ents, true, nil
 	}
 	h.mu.Unlock()
 	ents, err := h.back.list(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	h.mu.Lock()
 	if len(h.cache) >= davCacheMax {
@@ -71,7 +78,7 @@ func (h *davHandler) listDir(path string) ([]apfsDirEntry, error) {
 	}
 	h.cache[path] = davCacheEntry{at: time.Now(), ents: ents}
 	h.mu.Unlock()
-	return ents, nil
+	return ents, false, nil
 }
 
 func (h *davHandler) authorized(r *http.Request) bool {
@@ -82,7 +89,8 @@ func (h *davHandler) authorized(r *http.Request) bool {
 	if !ok || u != h.user {
 		return false
 	}
-	return p == h.token
+	// 定长时间比较：密码比对不要泄露"前几位对了"这种信息
+	return subtle.ConstantTimeCompare([]byte(p), []byte(h.token)) == 1
 }
 
 func (h *davHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +226,9 @@ func (h *davHandler) propfind(w http.ResponseWriter, r *http.Request) {
 	// URL 里带名字的，displayname 用请求路径的最后一段更合适（资源管理器按它显示）
 	add(path, st)
 	if st.Type == "dir" && depth != "0" {
-		if ents, err := h.listDir(path); err == nil {
+		ents, hit, err := h.listDirT(path)
+		w.Header().Set("X-Dav-Cache", map[bool]string{true: "hit", false: "miss"}[hit])
+		if err == nil {
 			for _, e := range ents {
 				child := path
 				if child != "/" {
