@@ -54,15 +54,22 @@ func newDavHandler(vol *apfsVolume, user, token string) *davHandler {
 
 // listDir 带 5 秒缓存；超过上限整表清空（目录列表很小，不值得做 LRU）。
 func (h *davHandler) listDir(path string) ([]apfsDirEntry, error) {
+	ents, _, err := h.listDirT(path)
+	return ents, err
+}
+
+// listDirT 与 listDir 相同，额外告诉调用方这次是不是命中了缓存。
+// 命中信息会写进 X-Dav-Cache 响应头，方便在真机上确认缓存真的生效。
+func (h *davHandler) listDirT(path string) ([]apfsDirEntry, bool, error) {
 	h.mu.Lock()
 	if e, ok := h.cache[path]; ok && time.Since(e.at) < davCacheTTL {
 		h.mu.Unlock()
-		return e.ents, nil
+		return e.ents, true, nil
 	}
 	h.mu.Unlock()
 	ents, err := h.vol.listDir(path, 0)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	h.mu.Lock()
 	if len(h.cache) >= davCacheMax {
@@ -70,7 +77,7 @@ func (h *davHandler) listDir(path string) ([]apfsDirEntry, error) {
 	}
 	h.cache[path] = davCacheEntry{at: time.Now(), ents: ents}
 	h.mu.Unlock()
-	return ents, nil
+	return ents, false, nil
 }
 
 func (h *davHandler) authorized(r *http.Request) bool {
@@ -219,7 +226,9 @@ func (h *davHandler) propfind(w http.ResponseWriter, r *http.Request) {
 	// URL 里带名字的，displayname 用请求路径的最后一段更合适（资源管理器按它显示）
 	add(path, st)
 	if st.Type == "dir" && depth != "0" {
-		if ents, err := h.listDir(path); err == nil {
+		ents, hit, err := h.listDirT(path)
+		w.Header().Set("X-Dav-Cache", map[bool]string{true: "hit", false: "miss"}[hit])
+		if err == nil {
 			for _, e := range ents {
 				child := path
 				if child != "/" {
@@ -239,6 +248,10 @@ func (h *davHandler) propfind(w http.ResponseWriter, r *http.Request) {
 
 func (h *davHandler) get(w http.ResponseWriter, r *http.Request, headOnly bool) {
 	path := apfsPathOf(r.URL.EscapedPath())
+	if path == "" {
+		http.Error(w, "路径不合法", http.StatusBadRequest)
+		return
+	}
 	st, _, ok := h.entryFor(path)
 	if !ok || st.Type != "file" {
 		http.NotFound(w, r)

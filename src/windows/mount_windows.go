@@ -24,24 +24,25 @@ var (
 )
 
 type mountRec struct {
-	ID     string `json:"id"`
-	Volume string `json:"volume"`
-	Device string `json:"device"`
-	Offset int64  `json:"offset"`
-	FsOid  uint64 `json:"fs_oid"`
-	Snap   string `json:"snap,omitempty"`
-	Letter string `json:"letter"`
-	Dir    string `json:"dir"`
-	Auto   bool   `json:"auto"`
-	At     int64  `json:"at"`
-	State  string `json:"state"`
-	Files  int    `json:"files"`
-	Bytes  int64  `json:"bytes"`
-	Total  int    `json:"total"`
-	Err    string `json:"error,omitempty"`
-	RO     bool   `json:"ro"`
-	Paused bool   `json:"paused,omitempty"` // 后台复制已暂停（用户手动或空间不足后自查）
-	dead   bool   // 已被卸载：后台复制循环看到就立刻退出（json 不导出）
+	ID      string `json:"id"`
+	Volume  string `json:"volume"`
+	Device  string `json:"device"`
+	Offset  int64  `json:"offset"`
+	FsOid   uint64 `json:"fs_oid"`
+	Snap    string `json:"snap,omitempty"`
+	Letter  string `json:"letter"`
+	Dir     string `json:"dir"`
+	Auto    bool   `json:"auto"`
+	At      int64  `json:"at"`
+	State   string `json:"state"`
+	Files   int    `json:"files"`
+	Bytes   int64  `json:"bytes"`
+	Total   int    `json:"total"`
+	Err     string `json:"error,omitempty"`
+	RO      bool   `json:"ro"`
+	Paused  bool   `json:"paused,omitempty"` // 后台复制已暂停（用户手动或空间不足后自查）
+	dead    bool   // 已被卸载：后台复制循环看到就立刻退出（json 不导出）
+	running bool   // 后台复制循环是否还活着（防止「继续」再起一个循环，双份复制）
 }
 
 var (
@@ -337,6 +338,23 @@ func mountVolume(dev string, offset int64, oid uint64, letter, snap string) (*mo
 }
 
 func syncMount(rec *mountRec) {
+	mountMu.Lock()
+	if rec.running {
+		// 已有循环在跑（典型场景：暂停中又点了继续），不能再起第二个
+		mountMu.Unlock()
+		return
+	}
+	rec.running = true
+	// 从「部分完成」重启：进度从头算，否则界面会把同一批文件数成两遍
+	if rec.State == "partial" {
+		rec.Files, rec.Bytes = 0, 0
+	}
+	mountMu.Unlock()
+	defer func() {
+		mountMu.Lock()
+		rec.running = false
+		mountMu.Unlock()
+	}()
 	// 先一次性拿到完整清单，再逐个文件复制：每步只占一次短锁，
 	// 避免后台复制把接口调用全部堵住（否则切页面会像卡死）。
 	var files []walkEntry
@@ -481,6 +499,15 @@ func syncMount(rec *mountRec) {
 	}
 	mountMu.Lock()
 	if rec.Paused {
+		if rec.Total > 0 && rec.Files >= rec.Total {
+			// 最后一个文件已经复制完，只是暂停标记来得晚：按完成处理
+			rec.Paused = false
+			rec.State = "ready"
+			rec.Err = ""
+			mountMu.Unlock()
+			savePrefs()
+			return
+		}
 		// 用户暂停导致的提前收尾：不算错误
 		rec.State = "partial"
 		rec.Err = fmt.Sprintf("已暂停：复制了 %d / %d 个文件", rec.Files, rec.Total)

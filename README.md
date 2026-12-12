@@ -52,6 +52,12 @@ go run ./tools/mk-test-image -src test.dmg -out /tmp/apfs.img
 
 同一件事做不到的部分直说：本项目的「挂载」不是内核文件系统挂载。默认走**按需挂载**——Windows 自带 WebClient 把本机只读 WebDAV 映射成盘符，读哪个文件才读哪个块，不占等量空间、没有驱动；另一条「镜像挂载」是复制整卷再 `DefineDosDevice`/`subst`，会占等量磁盘、丢符号链接与资源叉。两条都是只读，不能往里新建/删除文件，改名改大小也不做，只有「原地写回」能替换同尺寸文件内容。换来的是免费、单 exe、不装驱动、不签内核驱动、三个架构都能跑。详细边界见 [docs/USAGE.md](docs/USAGE.md#挂载到底是什么意思)。
 
+## Windows 映射盘符（1.0.16）
+
+「按需挂载」走的是本机只读 WebDAV + Windows 自带 WebClient（`net use`），不装任何驱动、不分配物理分区盘符。
+映射失败时程序会自动把 WebClient 服务设为按需启动并启用 Basic-over-HTTP（`BasicAuthLevel=2`），再重试一次。
+1.0.16 修了 `net use` 的参数顺序（密码必须在 `/user` 之前），这是之前部分机器报「网络名不再可用」的直接原因。
+
 ## 版本
 
 语义化版本：`1.0.0` → `1.0.1` → `1.0.2` …… 每个版本都有 GitHub Release 与 [CHANGELOG](CHANGELOG.md) 记录。

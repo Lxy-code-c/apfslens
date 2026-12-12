@@ -134,7 +134,9 @@ func pickFreeLetter() (string, error) {
 func netUsePath(url, user, pass string, letter string) error {
 	netExe := filepath.Join(os.Getenv("SystemRoot"), "System32", "net.exe")
 	// /persistent:no：不要在重启后留一条指向死端口的映射
-	out, err := runHidden(netExe, "use", strings.ToUpper(letter)+":", url, "/user:"+user, pass, "/persistent:no")
+	// net use <盘符> <地址> <密码> /user:<用户> /persistent:no —— 密码必须在 /user 之前，
+	// 顺序写错的话 net.exe 会把密码当成下一台设备名，报「网络名不再可用」。
+	out, err := runHidden(netExe, "use", strings.ToUpper(letter)+":", url, pass, "/user:"+user, "/persistent:no")
 	if err != nil {
 		return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
 	}

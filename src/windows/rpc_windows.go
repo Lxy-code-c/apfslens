@@ -22,7 +22,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const appVersion = "1.0.15"
+const appVersion = "1.0.16"
 
 func jok(v any) string {
 	b, err := json.Marshal(map[string]any{"ok": true, "data": v})
@@ -528,11 +528,12 @@ func apiApfsMountPause(id, want string) string {
 		return jerr("这个挂载点当前状态是「" + state + "」，没有在复制，暂停没有意义")
 	}
 	rec.Paused = want == "1"
-	paused, files, total := rec.Paused, rec.Files, rec.Total
+	paused, files, total, running := rec.Paused, rec.Files, rec.Total, rec.running
 	mountMu.Unlock()
 	savePrefs()
-	if !paused {
-		go syncMount(rec)
+	// 继续时不能无脑再起一个循环：复制循环还在暂停里等着，起第二份会双写同一批文件。
+	if !paused && !running {
+		goSafe("mount-sync", func() { syncMount(rec) })
 	}
 	return jok(map[string]any{"paused": paused, "files": files, "total": total})
 }
