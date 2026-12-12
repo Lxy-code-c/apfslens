@@ -17,7 +17,7 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.12"
+const appVersion = "1.0.13"
 
 func main() {
 	// 写回是破坏性操作，只提供命令行入口，且不弹窗、不开界面。
@@ -27,6 +27,11 @@ func main() {
 	for i, a := range os.Args[1:] {
 		if a == "--write-back" {
 			os.Exit(cliWriteBack(os.Args[i+2:]))
+		}
+	}
+	for i, a := range os.Args[1:] {
+		if a == "--webdav" {
+			os.Exit(cliWebDAV(os.Args[i+2:]))
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

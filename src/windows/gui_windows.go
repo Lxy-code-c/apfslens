@@ -96,6 +96,7 @@ func runApp() {
 	logf("checkpoint: entering message loop")
 	w.Run()
 	logf("checkpoint: Run returned (window closed or Big5 exit)")
+	closeAllDavMounts()
 }
 
 func maximizeLater(title string) {
@@ -198,6 +199,10 @@ func bindAll(w webview2.WebView) {
 	mustBind(w, "apiPartTag", s4(func(a, b, c, d string) string { return apiPartTag(a, b, c, d) }))
 
 	mustBind(w, "apiPickWriteFile", s0(func() string { return apiPickWriteFile() }))
+	mustBind(w, "apiWebdavMount", s5(func(a, b, c, d, e string) string { return apiWebdavMount(a, pInt(b), pUint(c), d, e) }))
+	mustBind(w, "apiWebdavUnmount", s1(func(a string) string { return apiWebdavUnmount(a) }))
+	mustBind(w, "apiWebdavList", s0(func() string { return apiWebdavList() }))
+	mustBind(w, "apiWebdavSelfCheck", s1(func(a string) string { return apiWebdavSelfCheck(a) }))
 	mustBind(w, "apiApfsStat", s5(func(a, b, c, d, e string) string { return apiApfsStat(a, b, c, d, e) }))
 	mustBind(w, "apiWriteBack", s5(func(a, b, c, d, e string) string { return apiWriteBack(a, b, c, d, e) }))
 	mustBind(w, "apiWriteBackRollback", s5(func(a, b, c, d, e string) string { return apiWriteBackRollback(a, b, c, d, e) }))

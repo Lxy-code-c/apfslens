@@ -50,6 +50,12 @@ func rpcTable() map[string]func([]string) string {
 			return apiApfsMount(get(a, 0), pUint(get(a, 1)), pUint(get(a, 2)), get(a, 3), get(a, 4))
 		},
 		"apiPickWriteFile": func(a []string) string { return apiPickWriteFile() },
+		"apiWebdavMount": func(a []string) string {
+			return apiWebdavMount(get(a, 0), pInt(get(a, 1)), pUint(get(a, 2)), get(a, 3), get(a, 4))
+		},
+		"apiWebdavUnmount":    func(a []string) string { return apiWebdavUnmount(get(a, 0)) },
+		"apiWebdavList":       func(a []string) string { return apiWebdavList() },
+		"apiWebdavSelfCheck":  func(a []string) string { return apiWebdavSelfCheck(get(a, 0)) },
 		"apiApfsStat": func(a []string) string {
 			return apiApfsStat(get(a, 0), get(a, 1), get(a, 2), get(a, 3), get(a, 4))
 		},

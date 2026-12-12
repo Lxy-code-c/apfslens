@@ -533,6 +533,10 @@ tbody tr:hover{background:#182129}
         <div class="panel" style="margin-top:20px">
           <h3><i></i>APFS 只读挂载点 <span class="dim" style="font-weight:400;font-size:11.5px">导出镜像目录 · 资源管理器直接打开</span></h3>
           <div id="apfsMntRows"><div class="dim" style="font-size:12.5px">暂无挂载点：在「读取 APFS」的卷卡上点「挂载到此电脑」</div></div>
+      </section>
+      <section>
+          <h3><i></i>按需挂载（WebDAV 盘符） <span class="dim" style="font-weight:400;font-size:11.5px">不复制整卷 · 只读 · 开哪个文件读哪个块</span></h3>
+          <div id="davMntRows"><div class="dim" style="font-size:12.5px">暂无：在「读取 APFS」的卷卡上点「按需挂载」</div></div>
         </div>
         <div class="hintline" style="margin-top:14px"><span>—</span><span>卸载后再拔盘可避免缓存未写完导致的数据损坏；<b>系统盘不提供卸载</b>。APFS 只读挂载点是导出的镜像目录（非内核驱动盘符），可在资源管理器里直接浏览复制。</span></div>
       </section>
@@ -587,6 +591,10 @@ const api = {
 };
 api.preview = (d,o,i,p,sn) => HAS_APP ? window.apiApfsPreview(d,o,i,p,sn||"") : Promise.resolve(JSON.stringify({ok:true,data:{url:"",kind:"text",name:"demo.txt",size:1234,local:""}}));
 api.apfsMount = (d,o,i,letter,sn) => HAS_APP ? window.apiApfsMount(d,o,i,letter||"",sn||"") : Promise.resolve(JSON.stringify({ok:true,data:{id:"m1",target:"E:",dir:""}}));
+api.webdavMount = (d,o,i,letter,vol) => HAS_APP ? window.apiWebdavMount(d,o,i,letter||"",vol||"") : Promise.resolve(JSON.stringify({ok:true,data:{letter:"E",url:"http://127.0.0.1:1/",note:""}}));
+api.webdavUnmount = letter => HAS_APP ? window.apiWebdavUnmount(letter) : Promise.resolve(JSON.stringify({ok:true,data:{letter}}));
+api.webdavList = () => HAS_APP ? window.apiWebdavList() : Promise.resolve(JSON.stringify({ok:true,data:{mounts:[]}}));
+api.webdavSelfCheck = letter => HAS_APP ? window.apiWebdavSelfCheck(letter) : Promise.resolve(JSON.stringify({ok:true,data:"ok"}));
 api.doctor = () => HAS_APP ? window.apiDoctor() : Promise.resolve(JSON.stringify({ok:true,data:{text:"模拟诊断",engine:"mock"}}));
 api.apfsMountSet = (id,letter,auto,rebuild) => HAS_APP ? window.apiApfsMountSet(id,letter,auto,rebuild) : Promise.resolve(JSON.stringify({ok:true,data:{id:id,letter:letter,auto:auto}}));
 
@@ -1153,6 +1161,7 @@ async function scanVolumes(){
       card.querySelector("[data-browse]").onclick=()=>pickVol(i);
       card.querySelector("[data-export]").onclick=()=>{ S.snap=""; doExportByPath("/"); };
       card.querySelector("[data-mount]").onclick=()=>mountThisVolume(v);
+      card.querySelector("[data-dav]").onclick=()=>openDavMount(v);
       card.querySelector("[data-volmenu]").onclick=()=>openVolMenu(v);
     });
     for(let i=0;i<vols.length;i++){
@@ -1645,6 +1654,41 @@ async function openWriteBack(fullPath){
   }catch(e){ if(e.message) toast(e.message,"err"); }
 }
 
+// 按需挂载：卷变成只读 WebDAV，资源管理器用 net use 映射成盘符。
+// 不复制整卷，因此没有"要等它复制完""要预留等量空间"这回事。
+async function openDavMount(v){
+  ensureUnlocked(v, ()=>{
+    openModal('<h3>按需挂载成盘符</h3>'
+      +'<p class="sub">卷会变成一个本机只读网页（WebDAV），Windows 资源管理器把它映射成盘符：<b>打开哪个文件才读哪个块</b>，不复制 10 GB 临时文件，也不装内核驱动。</p>'
+      +'<p class="sub" style="color:#e0a44a">只读：这个盘符里删不掉、改不动、格式化不了任何东西。要改文件请用文件行上的「写回」。</p>'
+      +'<div class="field"><label>盘符</label><select id="dvLetter"><option value="">自动挑一个空闲的</option>'+letterOptions("")+'</select></div>'
+      +'<div class="end"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="dvGo">挂载</button></div>');
+    $("#dvGo").onclick=async()=>{
+      const btn=$("#dvGo"); btn.disabled=true; btn.textContent="挂载中…";
+      try{
+        const r=await call(api.webdavMount,v.dev,String(v.offset),String(v.fs_oid),$("#dvLetter").value,v.name||"");
+        closeModal();
+        toast("已挂载到 "+r.letter+":（只读，不占空间）"+(r.note?"；"+r.note:""),"ok");
+        loadDavMounts();
+        try{ await call(api.open,r.letter+":\\"); }catch(e){}
+      }catch(e){
+        btn.disabled=false; btn.textContent="挂载";
+        toast(e.message,"err");
+        openModal('<h3>挂载没成功</h3><p class="sub">'+esc(e.message)+'</p>'
+          +'<p class="sub">常见原因：系统把 WebClient 服务关了（控制面板 → 程序 → 启用或关闭 Windows 功能里没有"WebDAV"；或服务里把 WebClient 设为手动后启动），以及企业策略禁用了盘符映射。点下面的按钮可以自动修一次。</p>'
+          +'<div class="end"><button class="btn ghost" data-close>知道了</button><button class="btn" id="dvRetry">自动修一次并重试</button></div>');
+        $("#dvRetry").onclick=async()=>{
+          $("#dvRetry").disabled=true; $("#dvRetry").textContent="正在修…";
+          try{
+            const r2=await call(api.webdavMount,v.dev,String(v.offset),String(v.fs_oid),$("#dvLetter").value,v.name||"");
+            closeModal(); toast("已挂载到 "+r2.letter+":"+(r2.note?"；"+r2.note:""),"ok"); loadDavMounts();
+          }catch(e2){ closeModal(); toast("还是不行："+e2.message,"err"); }
+        };
+      }
+    };
+  });
+}
+
 async function mountThisVolume(v){
   ensureUnlocked(v, async ()=>{
     try{
@@ -1720,6 +1764,7 @@ async function loadApfsMounts(){
   try{
     const ms=(await call(api.apfsMounts))||[];
     S.apfsMounts=ms;
+    loadDavMounts();
     $("#apfsMntRows").innerHTML=ms.length? ms.map(m=>
       '<div class="mntcard"><div style="min-width:0"><div class="t1">'+esc(m.volume||"APFS 卷")
       +(m.letter?' <span class="tag apfs">'+esc(m.letter)+':</span>':'<span class="tag">未分配盘符</span>')
@@ -1748,7 +1793,38 @@ async function loadApfsMounts(){
     $("#apfsMntRows").querySelectorAll("[data-mset]").forEach(b=>b.onclick=()=>openMountMenu(b.dataset.mset));
   }catch(e){ toast(e.message,"err"); }
 }
-$("#btnMountsRefresh").addEventListener("click",()=>{ loadMounts(); loadApfsMounts(); });
+async function loadDavMounts(){
+  try{
+    const r=await call(api.webdavList);
+    const ms=(r&&r.mounts)||[];
+    S.davMounts=ms;
+    const box=$("#davMntRows"); if(!box) return;
+    box.innerHTML=ms.length? ms.map(m=>
+      '<div class="mntcard"><div style="min-width:0"><div class="t1">'+esc(m.volume||"APFS 卷")
+      +' <span class="tag apfs">'+esc(m.letter)+':</span>'
+      +'<span class="tag" style="color:#8ce2c8;border-color:#2c5748;background:#132019">按需挂载 · 只读</span></div>'
+      +'<div class="t2 mono" style="font-size:11.5px">'+esc(m.url||"")+'</div>'
+      +'<div class="t2" style="color:var(--muted)">不占本机空间 · 打开文件时才读盘'
+      +(m.note?' · '+esc(m.note):'')+'</div></div>'
+      +'<div class="acts"><button class="btn sm" data-dgo="'+esc(m.letter)+'">打开盘符</button>'
+      +'<button class="btn ghost sm" data-dchk="'+esc(m.letter)+'">自检</button>'
+      +'<button class="btn ghost sm" data-doff="'+esc(m.letter)+'">断开</button></div></div>').join("")
+      :'<div class="dim" style="font-size:12.5px">暂无：在「读取 APFS」的卷卡上点「按需挂载」</div>';
+    box.querySelectorAll("[data-dgo]").forEach(b=>b.onclick=()=>{
+      call(api.open,b.dataset.dgo+":\\").catch(e=>toast(e.message,"err"));
+    });
+    box.querySelectorAll("[data-doff]").forEach(b=>b.onclick=async()=>{
+      try{ await call(api.webdavUnmount,b.dataset.doff); toast("已断开 "+b.dataset.doff+":","ok"); loadDavMounts(); }
+      catch(e){ toast(e.message,"err"); }
+    });
+    box.querySelectorAll("[data-dchk]").forEach(b=>b.onclick=async()=>{
+      try{ await call(api.webdavSelfCheck,b.dataset.dchk); toast("服务在应答","ok"); }
+      catch(e){ toast(e.message,"err"); }
+    });
+  }catch(e){ /* 老版本后端没有这个接口，静默 */ }
+}
+
+$("#btnMountsRefresh").addEventListener("click",()=>{ loadMounts(); loadApfsMounts(); loadDavMounts(); });
 $("#btnElevate").addEventListener("click",async()=>{
   try{ await call(api.elevate); }catch(e){ toast(e.message,"err"); }
 });

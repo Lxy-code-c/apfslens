@@ -1,3 +1,12 @@
+## 1.0.13
+- **按需挂载（新）**：Windows 卷卡上的「按需挂载」把卷做成 `127.0.0.1` 上的**只读 WebDAV**，再用系统自带 WebClient `net use` 映射成盘符——**不复制整卷、不占等量磁盘空间**，打开哪个文件才读哪个块。旧的「镜像挂载」（复制整卷到 LOCALAPPDATA 再 subst）保留为次要入口。
+- WebDAV 只实现 `OPTIONS/PROPFIND/GET/HEAD`，所有写方法返回 `405`；Basic 认证密码是每次启动随机生成的 32 位十六进制串，只存在进程内存里；监听只绑 `127.0.0.1`，不对外网暴露。
+- 支持 `Range`（含 `bytes=N-`、`bytes=-N`），资源管理器分段拉取大文件不会整段重读；`PROPFIND` 手写干净 `multistatus`（根元素声明一次 `xmlns`，`ETag` 引号原样输出，避免 WebClient 解析差异）。
+- 首次挂载失败会自动 `sc config/start WebClient` 并把 `BasicAuthLevel` 设为 2，改了什么在界面提示里列出；退出程序与「断开」都会 `net use /delete`，`/persistent:no` 不写开机映射表。
+- 验证（Linux 侧同一份协议实现，真实 10 MB APFS 容器）：`OPTIONS` 返回 `DAV: 1` 与 `Allow`；`PROPFIND Depth:1` 列出根与 `README.md`（2677 字节、ETag、Last-Modified）；`GET` 内容 sha256 与镜像块区逐字节一致；`Range: bytes=100-199` 与 `bytes=-50` 均为 `206` 且内容与镜像对应区间一致；`HEAD` 头正确；`PUT`/`DELETE` 均 `405`；无密码 `401`；`..` 穿越与不存在路径不返回内容；服务跑完镜像哈希不变。
+- Windows 侧：`GOOS=windows go vet` 干净，x64/x86/ARM64 三架构编译通过，exe 内嵌核对 `apiWebdavMount`/`apiWebdavUnmount`/`apiWebdavSelfCheck`/「按需挂载」/「打开文件时才读盘」；界面三块内联脚本 `node --check` 通过。
+- 真机未验的部分说清楚：`net use` 到本机 WebDAV 这条链路需要在真实 Windows 上跑（云主机没有 Windows，也无法模拟 WebClient 行为）；被精简过的系统可能缺 WebClient 服务。
+
 ## 1.0.12
 - **Windows GUI 接入写回**：文件行多一个「写回」按钮（快照视图下自动隐藏）→ 系统文件对话框选本地文件 → 先按卷内实际大小核对尺寸（不一致直接在界面上拒绝，按钮不给点）→ 必须手动勾选确认 → 写入。写失败弹窗给出备份路径与「回滚」按钮，回滚就是拿 `<本地文件>.apfslens-orig` 再写一遍。
 - 后端 `apiWriteBack` 全流程守卫沿用 cross 侧已测过的那套（加密卷/快照视图/卷有快照/压缩/稀疏/目录/符号链接/0 字节/硬链接/克隆全卷扫描/尺寸）；写前 `plan.Original` 落备份 → `openWinDeviceRW` 单独开写句柄（不复用容器缓存里那个只读句柄）→ `plan.Overwrite` 每 1 MB 回读比对 → 成功后 `dropAPFSHandle` 丢掉容器与块缓存，否则界面会继续显示旧内容。
