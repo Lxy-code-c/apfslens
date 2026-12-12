@@ -17,9 +17,18 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.10"
+const appVersion = "1.0.11"
 
 func main() {
+	// 写回是破坏性操作，只提供命令行入口，且不弹窗、不开界面。
+	if os.Args[1] == "--write-back" || (len(os.Args) > 1 && os.Args[1] == "--write-back") {
+		os.Exit(cliWriteBack(os.Args[2:]))
+	}
+	for i, a := range os.Args[1:] {
+		if a == "--write-back" {
+			os.Exit(cliWriteBack(os.Args[i+2:]))
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		// 端口起不来时给一句人话，不弹命令行。
