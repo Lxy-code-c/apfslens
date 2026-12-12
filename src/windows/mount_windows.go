@@ -40,6 +40,7 @@ type mountRec struct {
 	Total  int    `json:"total"`
 	Err    string `json:"error,omitempty"`
 	RO     bool   `json:"ro"`
+	Paused bool   `json:"paused,omitempty"` // 后台复制已暂停（用户手动或空间不足后自查）
 	dead   bool   // 已被卸载：后台复制循环看到就立刻退出（json 不导出）
 }
 
@@ -389,7 +390,19 @@ func syncMount(rec *mountRec) {
 		f := fe.Path
 		mountMu.Lock()
 		dead := rec.dead
+		paused := rec.Paused
 		mountMu.Unlock()
+		if dead {
+			return
+		}
+		// 暂停：原地等一下，不退出循环（退出就再也没法继续了）
+		for paused && !dead {
+			time.Sleep(300 * time.Millisecond)
+			mountMu.Lock()
+			paused = rec.Paused
+			dead = rec.dead
+			mountMu.Unlock()
+		}
 		if dead {
 			return
 		}
@@ -467,7 +480,16 @@ func syncMount(rec *mountRec) {
 		}
 	}
 	mountMu.Lock()
+	if rec.Paused {
+		// 用户暂停导致的提前收尾：不算错误
+		rec.State = "partial"
+		rec.Err = fmt.Sprintf("已暂停：复制了 %d / %d 个文件", rec.Files, rec.Total)
+		mountMu.Unlock()
+		savePrefs()
+		return
+	}
 	var notes []string
+	rec.Paused = false
 	if failed > 0 {
 		rec.State = "partial"
 		notes = append(notes, fmt.Sprintf("%d 个文件复制失败（已成功 %d 个）", failed, rec.Files))

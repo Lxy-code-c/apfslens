@@ -594,6 +594,7 @@ api.apfsMount = (d,o,i,letter,sn) => HAS_APP ? window.apiApfsMount(d,o,i,letter|
 api.webdavMount = (d,o,i,letter,vol) => HAS_APP ? window.apiWebdavMount(d,o,i,letter||"",vol||"") : Promise.resolve(JSON.stringify({ok:true,data:{letter:"E",url:"http://127.0.0.1:1/",note:""}}));
 api.webdavUnmount = letter => HAS_APP ? window.apiWebdavUnmount(letter) : Promise.resolve(JSON.stringify({ok:true,data:{letter}}));
 api.webdavList = () => HAS_APP ? window.apiWebdavList() : Promise.resolve(JSON.stringify({ok:true,data:{mounts:[]}}));
+api.apfsMountPause = (id,want) => HAS_APP ? window.apiApfsMountPause(id,want||"1") : Promise.resolve(JSON.stringify({ok:true,data:{paused:true}}));
 api.webdavSelfCheck = letter => HAS_APP ? window.apiWebdavSelfCheck(letter) : Promise.resolve(JSON.stringify({ok:true,data:"ok"}));
 api.doctor = () => HAS_APP ? window.apiDoctor() : Promise.resolve(JSON.stringify({ok:true,data:{text:"模拟诊断",engine:"mock"}}));
 api.apfsMountSet = (id,letter,auto,rebuild) => HAS_APP ? window.apiApfsMountSet(id,letter,auto,rebuild) : Promise.resolve(JSON.stringify({ok:true,data:{id:id,letter:letter,auto:auto}}));
@@ -1769,7 +1770,8 @@ async function loadApfsMounts(){
       '<div class="mntcard"><div style="min-width:0"><div class="t1">'+esc(m.volume||"APFS 卷")
       +(m.letter?' <span class="tag apfs">'+esc(m.letter)+':</span>':'<span class="tag">未分配盘符</span>')
       +(m.state==="ready"?'<span class="tag" style="color:#8ce2c8;border-color:#2c5748;background:#132019">就绪</span>':'')
-      +(m.state==="syncing"?'<span class="tag">复制中</span>':'')
+      +(m.state==="syncing"&&!m.paused?'<span class="tag">复制中</span>':'')
+      +(m.paused?'<span class="tag sys">已暂停</span>':'')
       +(m.state==="error"?'<span class="tag sys">出错</span>':'')
       +(m.letter&&m.visible===false?'<span class="tag sys">盘符未生效</span>':'')
       +(m.auto?'<span class="tag">开机自动</span>':'')+'</div>'
@@ -1782,6 +1784,7 @@ async function loadApfsMounts(){
           Math.min(100,(m.files||0)/m.total*100).toFixed(1)+'%"></i></div>':'')+'</div>'
       +'<div class="acts"><button class="btn sm" data-mo="'+esc(m.dir||"")+'">打开镜像目录</button>'
       +(m.letter?'<button class="btn sm" data-mgo="'+esc(m.letter)+'">打开盘符</button>':'')
+      +(m.state==="syncing"||m.paused?'<button class="btn ghost sm" data-mpause="'+esc(m.id)+'" data-want="'+(m.paused?"0":"1")+'">'+(m.paused?"继续复制":"暂停复制")+'</button>':'')
       +'<button class="btn ghost sm" data-mset="'+esc(m.id)+'" title="更多设置">&#8942;</button></div></div>').join("")
       :'<div class="dim" style="font-size:12.5px">暂无挂载点：在「读取 APFS」的卷卡上点「挂载到此电脑」</div>';
     $("#apfsMntRows").querySelectorAll("[data-mo]").forEach(b=>b.onclick=()=>{
@@ -1791,6 +1794,13 @@ async function loadApfsMounts(){
       call(api.open,b.dataset.mgo+":\\").catch(e=>toast(e.message,"err"));
     });
     $("#apfsMntRows").querySelectorAll("[data-mset]").forEach(b=>b.onclick=()=>openMountMenu(b.dataset.mset));
+    $("#apfsMntRows").querySelectorAll("[data-mpause]").forEach(b=>b.onclick=async()=>{
+      try{
+        const r=await call(api.apfsMountPause,b.dataset.mpause,b.dataset.want);
+        toast(r.paused?"已暂停复制（"+r.files+"/"+r.total+"）":"已继续复制","ok");
+        loadApfsMounts();
+      }catch(e){ toast(e.message,"err"); }
+    });
   }catch(e){ toast(e.message,"err"); }
 }
 async function loadDavMounts(){

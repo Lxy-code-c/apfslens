@@ -203,6 +203,7 @@ func bindAll(w webview2.WebView) {
 	mustBind(w, "apiWebdavUnmount", s1(func(a string) string { return apiWebdavUnmount(a) }))
 	mustBind(w, "apiWebdavList", s0(func() string { return apiWebdavList() }))
 	mustBind(w, "apiWebdavSelfCheck", s1(func(a string) string { return apiWebdavSelfCheck(a) }))
+	mustBind(w, "apiApfsMountPause", s2(func(a, b string) string { return apiApfsMountPause(a, b) }))
 	mustBind(w, "apiApfsStat", s5(func(a, b, c, d, e string) string { return apiApfsStat(a, b, c, d, e) }))
 	mustBind(w, "apiWriteBack", s5(func(a, b, c, d, e string) string { return apiWriteBack(a, b, c, d, e) }))
 	mustBind(w, "apiWriteBackRollback", s5(func(a, b, c, d, e string) string { return apiWriteBackRollback(a, b, c, d, e) }))

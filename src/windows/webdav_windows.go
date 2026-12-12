@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,7 +26,20 @@ type davHandler struct {
 	back  *davBackend
 	token string
 	user  string
+
+	// 目录列表缓存：资源管理器打开一个目录会连发 PROPFIND(1) + 若干子请求，
+	// 每次重走 B 树在大目录上很明显。缓存 5 秒足够，且不跨设备变更复用太久。
+	mu    sync.Mutex
+	cache map[string]davCacheEntry
 }
+
+type davCacheEntry struct {
+	at   time.Time
+	ents []apfsDirEntry
+}
+
+const davCacheTTL = 5 * time.Second
+const davCacheMax = 64
 
 // PROPFIND 的响应直接拼字符串：encoding/xml 会把「DAV:」前缀在每一个元素上重复
 // 声明一遍（xmlns 到处飞），Windows 的 WebDAV 客户端对这种形态最挑。手写一份
@@ -36,7 +50,28 @@ func xmlEsc(s string) string {
 }
 
 func newDavHandler(back *davBackend, user, token string) *davHandler {
-	return &davHandler{back: back, user: user, token: token}
+	return &davHandler{back: back, user: user, token: token, cache: map[string]davCacheEntry{}}
+}
+
+// listDir 带 5 秒缓存；超过上限就整表清空（目录列表很小，不值得做 LRU）。
+func (h *davHandler) listDir(path string) ([]apfsDirEntry, error) {
+	h.mu.Lock()
+	if e, ok := h.cache[path]; ok && time.Since(e.at) < davCacheTTL {
+		h.mu.Unlock()
+		return e.ents, nil
+	}
+	h.mu.Unlock()
+	ents, err := h.back.list(path)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	if len(h.cache) >= davCacheMax {
+		h.cache = map[string]davCacheEntry{}
+	}
+	h.cache[path] = davCacheEntry{at: time.Now(), ents: ents}
+	h.mu.Unlock()
+	return ents, nil
 }
 
 func (h *davHandler) authorized(r *http.Request) bool {
@@ -183,7 +218,7 @@ func (h *davHandler) propfind(w http.ResponseWriter, r *http.Request) {
 	// URL 里带名字的，displayname 用请求路径的最后一段更合适（资源管理器按它显示）
 	add(path, st)
 	if st.Type == "dir" && depth != "0" {
-		if ents, err := h.back.list(path); err == nil {
+		if ents, err := h.listDir(path); err == nil {
 			for _, e := range ents {
 				child := path
 				if child != "/" {

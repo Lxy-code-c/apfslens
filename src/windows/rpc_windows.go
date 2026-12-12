@@ -22,7 +22,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const appVersion = "1.0.14"
+const appVersion = "1.0.15"
 
 func jok(v any) string {
 	b, err := json.Marshal(map[string]any{"ok": true, "data": v})
@@ -511,6 +511,30 @@ func apiApfsMountList() string {
 		out = append(out, m)
 	}
 	return jok(out)
+}
+
+// apiApfsMountPause 暂停/继续镜像挂载的后台复制。
+// 复制已经完成时明确拒绝，不假装有效果。
+func apiApfsMountPause(id, want string) string {
+	mountMu.Lock()
+	rec, ok := mountRecs[id]
+	if !ok {
+		mountMu.Unlock()
+		return jerr("没有这个挂载点")
+	}
+	if rec.State != "syncing" && !rec.Paused {
+		state := rec.State
+		mountMu.Unlock()
+		return jerr("这个挂载点当前状态是「" + state + "」，没有在复制，暂停没有意义")
+	}
+	rec.Paused = want == "1"
+	paused, files, total := rec.Paused, rec.Files, rec.Total
+	mountMu.Unlock()
+	savePrefs()
+	if !paused {
+		go syncMount(rec)
+	}
+	return jok(map[string]any{"paused": paused, "files": files, "total": total})
 }
 
 func apiApfsMountDrop(id string) string {
