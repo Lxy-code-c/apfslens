@@ -69,6 +69,7 @@ Windows 上没有免费的 APFS 内核驱动（Paragon、MacDrive 卖的就是�
 
 - 依赖系统 **WebClient 服务**（Windows 默认装好；被精简系统删掉的要手工装）。第一次挂载失败时，程序会尝试 `sc config/start WebClient` 并把 `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` 的 `BasicAuthLevel` 设为 2（Basic 认证允许走非 SSL 连接），做了哪些改动会原样显示在提示里。
 - 走 HTTP + Basic，**资源管理器对大文件的语义是「下载」**：看照片、文档、拷贝零散文件没问题，剪 4K 视频这类重度随机读不适合。
+- 取中间一段（`Range`）是**按数据段定位**的：从 1.0.14 起，请求第 2 GB 处的一段不会再从文件头读一遍（之前是顺序流读完再丢）。压缩文件除外——压缩流只能顺序解开，但也是边解边丢，不占内存。
 - 盘符只在本次运行期间有效（`/persistent:no`），不写开机自动挂载表。
 
 **B. 镜像挂载（旧方式）——占等量空间**

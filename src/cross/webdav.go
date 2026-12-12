@@ -215,6 +215,19 @@ func (h *davHandler) get(w http.ResponseWriter, r *http.Request, headOnly bool) 
 	if st.Mod > 0 {
 		w.Header().Set("Last-Modified", time.Unix(st.Mod, 0).UTC().Format(http.TimeFormat))
 	}
+	etag := fmt.Sprintf(`"%x-%x"`, st.Size, st.Mod)
+	w.Header().Set("ETag", etag)
+	// 资源管理器刷新目录时先用条件请求问一句，没变就不必再读盘
+	if inm := r.Header.Get("If-None-Match"); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if ims := r.Header.Get("If-Modified-Since"); ims != "" && st.Mod > 0 && r.Header.Get("If-None-Match") == "" {
+		if t, err := http.ParseTime(ims); err == nil && !time.Unix(st.Mod, 0).After(t) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	start, end, partial := parseRange(r.Header.Get("Range"), size)
 	if partial {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
@@ -228,10 +241,8 @@ func (h *davHandler) get(w http.ResponseWriter, r *http.Request, headOnly bool) 
 	if headOnly || size == 0 {
 		return
 	}
-	// APFS 解析是顺序读的，没有随机读接口：要中间一段，就读到起点前的内容直接丢掉。
-	// 大文件整段请求走同一条路径，内存占用始终是一个缓冲区。
-	cw := &davWriter{w: w, skip: start, want: end - start + 1}
-	if _, err := h.vol.readFile(path, 0, cw); err != nil {
+	// 按范围读：直接定位到逻辑偏移对应的数据段，起点之前的数据一个字节都不读。
+	if _, err := h.vol.readFileRange(path, 0, start, end-start+1, w); err != nil {
 		// 头已经发出去了，只能断开连接让客户端重试
 		return
 	}

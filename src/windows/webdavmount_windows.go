@@ -76,15 +76,18 @@ func (b *davBackend) list(path string) ([]apfsDirEntry, error) {
 	return out, err
 }
 
-func (b *davBackend) read(path string, w io.Writer) error {
-	return withAPFS(b.dev, b.off, b.size, b.oid, func(c *apfsContainer) error {
+// readRange 只读 [off, off+n)，不碰起点之前的数据。
+func (b *davBackend) readRange(path string, off, n int64, w io.Writer) (int64, error) {
+	var got int64
+	err := withAPFS(b.dev, b.off, b.size, b.oid, func(c *apfsContainer) error {
 		v, err := findVolume(c, b.oid)
 		if err != nil {
 			return err
 		}
-		_, err = v.readFile(path, 0, w)
+		got, err = v.readFileRange(path, 0, off, n, w)
 		return err
 	})
+	return got, err
 }
 
 type davMount struct {

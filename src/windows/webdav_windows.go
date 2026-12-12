@@ -5,7 +5,6 @@ package main
 import (
 	"encoding/xml"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -215,6 +214,18 @@ func (h *davHandler) get(w http.ResponseWriter, r *http.Request, headOnly bool) 
 	if st.Mod > 0 {
 		w.Header().Set("Last-Modified", time.Unix(st.Mod, 0).UTC().Format(http.TimeFormat))
 	}
+	etag := fmt.Sprintf(`"%x-%x"`, st.Size, st.Mod)
+	w.Header().Set("ETag", etag)
+	if inm := r.Header.Get("If-None-Match"); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if ims := r.Header.Get("If-Modified-Since"); ims != "" && st.Mod > 0 && r.Header.Get("If-None-Match") == "" {
+		if t, err := http.ParseTime(ims); err == nil && !time.Unix(st.Mod, 0).After(t) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	start, end, partial := parseRange(r.Header.Get("Range"), size)
 	if partial {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
@@ -228,43 +239,11 @@ func (h *davHandler) get(w http.ResponseWriter, r *http.Request, headOnly bool) 
 	if headOnly || size == 0 {
 		return
 	}
-	// APFS 解析是顺序读的，没有随机读接口：要中间一段，就读到起点前的内容直接丢掉。
-	// 大文件整段请求走同一条路径，内存占用始终是一个缓冲区。
-	cw := &davWriter{w: w, skip: start, want: end - start + 1}
-	if err := h.back.read(path, cw); err != nil {
+	// 按范围读：直接落到逻辑偏移对应的数据段，起点之前的数据一个字节都不读。
+	if _, err := h.back.readRange(path, start, end-start+1, w); err != nil {
 		// 头已经发出去了，只能断开连接让客户端重试
 		return
 	}
-}
-
-// davWriter 按逻辑偏移截取：丢掉前 skip 字节，只写 want 字节。
-type davWriter struct {
-	w    io.Writer
-	skip int64
-	want int64
-}
-
-func (d *davWriter) Write(p []byte) (int, error) {
-	n := len(p)
-	if d.skip > 0 {
-		if int64(n) <= d.skip {
-			d.skip -= int64(n)
-			return n, nil
-		}
-		p = p[d.skip:]
-		d.skip = 0
-	}
-	if d.want <= 0 {
-		return n, nil
-	}
-	if int64(len(p)) > d.want {
-		p = p[:d.want]
-	}
-	if _, err := d.w.Write(p); err != nil {
-		return 0, err
-	}
-	d.want -= int64(len(p))
-	return n, nil
 }
 
 // parseRange 只处理单区间 Range（资源管理器只用这种）；多区间或不合法就当整段。

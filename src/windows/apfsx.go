@@ -890,24 +890,30 @@ func apfsTime(n int64) int64 {
 	return n
 }
 
-// readFile 把文件内容写入 w
-func (v *apfsVolume) readFile(path string, snap uint64, w io.Writer) (int64, error) {
+// fileMeta 是「读这个文件需要知道的一切」：大小、数据段、资源叉、压缩头。
+// 全量读、按范围读、写回守卫都从这一处取，避免三份重复解析各走各的。
+type fileMeta struct {
+	Size    int64
+	Fexts   []types.FileExtent
+	Rsrc    []types.FileExtent
+	Decmpfs *types.DecmpfsDiskHeader
+}
+
+func (v *apfsVolume) fileMetaOf(path string, snap uint64) (*fileMeta, error) {
 	omap, root, err := v.view(snap)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	oid, _, err := v.lookup(path, snap)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	recs, err := v.recordsWith(omap, root, oid, snap)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
-	var fexts []types.FileExtent
-	var rsrcFexts []types.FileExtent
-	var decmpfsHdr *types.DecmpfsDiskHeader
+	m := &fileMeta{}
 	var fileSize uint64
 	var privateID uint64
 	compressed := false
@@ -939,7 +945,7 @@ func (v *apfsVolume) readFile(path string, snap uint64, w io.Writer) (int64, err
 			if !kok || !vok {
 				continue
 			}
-			fexts = append(fexts, types.FileExtent{Address: k.LogicalAddr, Block: val.PhysBlockNum, Length: val.Length()})
+			m.Fexts = append(m.Fexts, types.FileExtent{Address: k.LogicalAddr, Block: val.PhysBlockNum, Length: val.Length()})
 		case types.APFS_TYPE_XATTR:
 			k, kok := rec.Key.(types.JXattrKeyT)
 			if !kok {
@@ -953,27 +959,36 @@ func (v *apfsVolume) readFile(path string, snap uint64, w io.Writer) (int64, err
 				}
 				if xv.Flags.DataStream() {
 					if ds, ok := xv.Data.(types.JXattrDstreamT); ok {
-						rsrcFexts, _ = v.extentsOf(omap, root, types.OidT(ds.XattrObjID), snap)
+						m.Rsrc, _ = v.extentsOf(omap, root, types.OidT(ds.XattrObjID), snap)
 					}
 				}
 			case types.XATTR_DECMPFS_EA_NAME:
 				if hdr, err := types.GetDecmpfsHeader(rec); err == nil {
-					decmpfsHdr = hdr
+					m.Decmpfs = hdr
 				}
 			}
 		}
 	}
 
-	if !compressed && len(fexts) == 0 && fileSize > 0 {
-		fexts, _ = v.extentsOf(omap, root, types.OidT(privateID), snap)
+	if !compressed && len(m.Fexts) == 0 && fileSize > 0 {
+		m.Fexts, _ = v.extentsOf(omap, root, types.OidT(privateID), snap)
 	}
+	m.Size = int64(fileSize)
+	return m, nil
+}
 
-	if decmpfsHdr != nil {
+// readFile 把文件内容写入 w
+func (v *apfsVolume) readFile(path string, snap uint64, w io.Writer) (int64, error) {
+	m, err := v.fileMetaOf(path, snap)
+	if err != nil {
+		return 0, err
+	}
+	if m.Decmpfs != nil {
 		// 注意：bufio.Writer.Flush 之后 Buffered() 一定是 0，
 		// 以前用它算大小会得到 0 字节，导出的文件是空的。
 		cw := &countWriter{w: w}
 		bw := bufio.NewWriter(cw)
-		if err := decmpfsHdr.DecompressFile(v.c.r, bw, rsrcFexts, true); err != nil {
+		if err := m.Decmpfs.DecompressFile(v.c.r, bw, m.Rsrc, true); err != nil {
 			return cw.n, fmt.Errorf("解压失败：%v", err)
 		}
 		if err := bw.Flush(); err != nil {
@@ -981,62 +996,186 @@ func (v *apfsVolume) readFile(path string, snap uint64, w io.Writer) (int64, err
 		}
 		return cw.n, nil
 	}
+	return copyExtents(w, v.c.r, v.c.bs, m.Size, m.Fexts)
+}
 
-	return copyExtents(w, v.c.r, v.c.bs, int64(fileSize), fexts)
-
+// readFileRange 只读 [off, off+length) 这一段。
+//
+// 为什么要单独做：copyExtents 是顺序流，取文件中间一段也得从第一个数据段读起。
+// WebDAV 的 Range 请求（资源管理器拉预览、播放器按需取帧）恰恰都是「中间一段」，
+// 顺序读等于把前面的字节白读一遍。这里按逻辑偏移直接定位到对应数据段，
+// 前面的段一个字节都不碰。
+func (v *apfsVolume) readFileRange(path string, snap uint64, off, length int64, w io.Writer) (int64, error) {
+	if off < 0 {
+		off = 0
+	}
+	if length < 0 {
+		length = 0
+	}
+	m, err := v.fileMetaOf(path, snap)
+	if err != nil {
+		return 0, err
+	}
+	if m.Decmpfs != nil {
+		// 压缩文件没法跳过读：解压是顺序的，只能边解边丢，但至少不会占内存
+		sw := &skipWriter{w: w, skip: off, want: length}
+		cw := &countWriter{w: sw}
+		bw := bufio.NewWriter(cw)
+		if err := m.Decmpfs.DecompressFile(v.c.r, bw, m.Rsrc, true); err != nil {
+			return sw.n, fmt.Errorf("解压失败：%v", err)
+		}
+		if err := bw.Flush(); err != nil {
+			return sw.n, err
+		}
+		return sw.n, nil
+	}
+	if off > m.Size {
+		off = m.Size
+	}
+	if remain := m.Size - off; length > remain {
+		length = remain
+	}
+	return copyExtentsRange(w, v.c.r, v.c.bs, m.Size, m.Fexts, off, length)
 }
 
 // copyExtents 按「逻辑偏移」把数据段拼成文件内容（空洞补零、重叠跳过）。
 // 独立成函数是为了能被单测直接验证（稀疏文件/碎片文件最容易读错）。
 func copyExtents(w io.Writer, r io.ReaderAt, bs uint64, size int64, fexts []types.FileExtent) (int64, error) {
-	remaining := size
-	var pos int64
+	return copyExtentsRange(w, r, bs, size, fexts, 0, size)
+}
+
+// copyExtentsRange 只输出逻辑区间 [off, off+length)，其余字节既不读也不写。
+//
+// 语义与 copyExtents 保持一致：数据段重叠时「先到先得」，后面的段只续写
+// 它超出前一段的部分；空洞补零；末尾没有数据段的部分也补零。
+func copyExtentsRange(w io.Writer, r io.ReaderAt, bs uint64, size int64, fexts []types.FileExtent, off, length int64) (int64, error) {
+	if size <= 0 || length <= 0 || off >= size {
+		return 0, nil
+	}
+	if off < 0 {
+		off = 0
+	}
+	if off+length > size {
+		length = size - off
+	}
+	segStart, segEnd := off, off+length
+	var written int64
+
+	pos := int64(0) // 已被数据段覆盖到的逻辑末尾
 	for _, fext := range fexts {
-		if remaining <= 0 {
+		if pos >= segEnd {
 			break
 		}
 		start := int64(fext.Address)
-		length := int64(fext.Length)
-		if length <= 0 {
+		flen := int64(fext.Length)
+		if flen <= 0 {
 			continue
 		}
-		if start+length <= pos {
-			continue
-		}
-		skip := int64(0)
-		if start < pos {
-			skip = pos - start
+		end := start + flen
+		if end <= pos {
+			continue // 整段重叠，已覆盖
 		}
 		if start > pos {
-			gap := start - pos
-			if gap > remaining {
-				gap = remaining
+			// 空洞：只补落在输出区间里的那一段
+			gapEnd := start
+			if gapEnd > segEnd {
+				gapEnd = segEnd
 			}
-			if err := writeZeros(w, gap); err != nil {
-				return pos, err
+			if a := pos; gapEnd > a {
+				from := a
+				if from < segStart {
+					from = segStart
+				}
+				if gapEnd > from {
+					n := gapEnd - from
+					if err := writeZeros(w, n); err != nil {
+						return written, err
+					}
+					written += n
+				}
 			}
-			pos += gap
-			remaining -= gap
-			if remaining <= 0 {
+			pos = gapEnd
+			if pos >= segEnd {
+				break
+			}
+			if start > segEnd {
 				break
 			}
 		}
-		n := length - skip
-		if n > remaining {
-			n = remaining
+		// 本段参与输出的区间 [a,b)，以及它在物理盘上的起点
+		a := pos
+		if a < start {
+			a = start
 		}
-		sr := io.NewSectionReader(r, int64(fext.Block*bs)+skip, n)
-		m, err := io.Copy(w, io.LimitReader(sr, n))
-		pos += m
-		remaining -= m
-		if err != nil {
-			return pos, err
+		b := end
+		if b > segEnd {
+			b = segEnd
 		}
-		if m < n {
-			break
+		if b > a {
+			emitFrom := a
+			if emitFrom < segStart {
+				emitFrom = segStart
+			}
+			if b > emitFrom {
+				n := b - emitFrom
+				phys := int64(fext.Block*bs) + (emitFrom - start)
+				m, err := io.Copy(w, io.NewSectionReader(r, phys, n))
+				written += m
+				if err != nil {
+					return written, err
+				}
+				if m < n {
+					return written, io.ErrUnexpectedEOF
+				}
+			}
+		}
+		pos = b
+	}
+	// 尾部没有数据段的部分全是零
+	if pos < segEnd {
+		from := pos
+		if from < segStart {
+			from = segStart
+		}
+		if segEnd > from {
+			n := segEnd - from
+			if err := writeZeros(w, n); err != nil {
+				return written, err
+			}
+			written += n
 		}
 	}
-	return pos, nil
+	return written, nil
+}
+
+// skipWriter 给压缩文件用：解压流只保留 [skip, skip+want) 这一段。
+type skipWriter struct {
+	w    io.Writer
+	skip int64
+	want int64
+	n    int64
+}
+
+func (s *skipWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if s.skip > 0 {
+		if int64(n) <= s.skip {
+			s.skip -= int64(n)
+			return n, nil
+		}
+		p = p[s.skip:]
+		s.skip = 0
+	}
+	if s.want <= 0 {
+		return n, nil
+	}
+	if int64(len(p)) > s.want {
+		p = p[:s.want]
+	}
+	m, err := s.w.Write(p)
+	s.n += int64(m)
+	s.want -= int64(m)
+	return n, err
 }
 
 // countWriter 统计真实写出的字节数：解压路径必须靠它算大小，
