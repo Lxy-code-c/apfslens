@@ -559,3 +559,21 @@ func appDataDir() string {
 var errUnsupported = errors.New("不支持的操作")
 var _ = io.Discard
 var _ = sort.Strings
+
+// dropAPFSHandle 丢掉某块盘的容器缓存（写完数据块后必须调用）。
+// 缓存里存的是解析结果与块缓存，数据块被改过之后不清掉，界面会继续显示旧内容。
+func dropAPFSHandle(dev string, offset int64) {
+	key := apfsKey(dev, offset)
+	apfsCacheMu.Lock()
+	h := apfsCache[key]
+	delete(apfsCache, key)
+	apfsCacheMu.Unlock()
+	if h != nil {
+		if h.dec != nil {
+			_ = h.dec.Close()
+		}
+		if h.dev != nil {
+			_ = h.dev.Close()
+		}
+	}
+}

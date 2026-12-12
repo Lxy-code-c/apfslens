@@ -197,6 +197,10 @@ func bindAll(w webview2.WebView) {
 	mustBind(w, "apiApfsUnlock", s4(func(a, b, c, d string) string { return apiApfsUnlock(a, pUint(b), pUint(c), d) }))
 	mustBind(w, "apiPartTag", s4(func(a, b, c, d string) string { return apiPartTag(a, b, c, d) }))
 
+	mustBind(w, "apiPickWriteFile", s0(func() string { return apiPickWriteFile() }))
+	mustBind(w, "apiApfsStat", s5(func(a, b, c, d, e string) string { return apiApfsStat(a, b, c, d, e) }))
+	mustBind(w, "apiWriteBack", s5(func(a, b, c, d, e string) string { return apiWriteBack(a, b, c, d, e) }))
+	mustBind(w, "apiWriteBackRollback", s5(func(a, b, c, d, e string) string { return apiWriteBackRollback(a, b, c, d, e) }))
 	mustBind(w, "apiApfsList", s5(func(a, b, c, d, e string) string { return apiApfsList(a, pUint(b), pUint(c), d, e) }))
 	mustBind(w, "apiApfsExport", s5(func(a, b, c, d, e string) string { return apiApfsExport(a, pUint(b), pUint(c), d, e) }))
 	mustBind(w, "apiApfsDownload", s5(func(a, b, c, d, e string) string { return apiApfsDownload(a, pUint(b), pUint(c), d, e) }))

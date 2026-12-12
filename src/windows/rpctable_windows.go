@@ -49,6 +49,16 @@ func rpcTable() map[string]func([]string) string {
 		"apiApfsMount": func(a []string) string {
 			return apiApfsMount(get(a, 0), pUint(get(a, 1)), pUint(get(a, 2)), get(a, 3), get(a, 4))
 		},
+		"apiPickWriteFile": func(a []string) string { return apiPickWriteFile() },
+		"apiApfsStat": func(a []string) string {
+			return apiApfsStat(get(a, 0), get(a, 1), get(a, 2), get(a, 3), get(a, 4))
+		},
+		"apiWriteBack": func(a []string) string {
+			return apiWriteBack(get(a, 0), get(a, 1), get(a, 2), get(a, 3), get(a, 4))
+		},
+		"apiWriteBackRollback": func(a []string) string {
+			return apiWriteBackRollback(get(a, 0), get(a, 1), get(a, 2), get(a, 3), get(a, 4))
+		},
 		"apiApfsList": func(a []string) string {
 			return apiApfsList(get(a, 0), pUint(get(a, 1)), pUint(get(a, 2)), get(a, 3), get(a, 4))
 		},

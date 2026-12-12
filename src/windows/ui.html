@@ -575,7 +575,11 @@ const api = {
   apfsBigFiles: (d,o,i,f) => HAS_APP ? window.apiApfsBigFiles(d,o,i,f) : Promise.resolve(JSON.stringify({ok:true,data:{files:[]}})),
   apfsDiff: (d,o,i,a,b,p) => HAS_APP ? window.apiApfsDiff(d,o,i,a,b,p) : Promise.resolve(JSON.stringify({ok:true,data:{added:[],removed:[],changed:[]}})),
   apfsUnlock: (d,o,p,f) => HAS_APP ? window.apiApfsUnlock(d,o,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{unlocked:true}})),
+  apfsStat: (d,o,i,p,sn) => HAS_APP ? window.apiApfsStat(d,o,i,p,sn||"") : Promise.resolve(JSON.stringify({ok:true,data:{size:2677,type:"file"}})),
   apfsDownload: (d,o,i,p,sn) => HAS_APP ? window.apiApfsDownload(d,o,i,p,sn||"") : Promise.resolve(JSON.stringify({ok:true,data:{path:"C:\\Users\\me\\Downloads\\file",size:734003200}})),
+  pickWriteFile: () => HAS_APP ? window.apiPickWriteFile() : Promise.resolve(JSON.stringify({ok:true,data:{path:"C:\\Users\\me\\Downloads\\修好的.heic",size:2677}})),
+  writeBack: (d,o,i,p,f) => HAS_APP ? window.apiWriteBack(d,o,i,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{volume:"TEST",path:p,bytes:2677,blocks:1,backup:f+".apfslens-orig"}})),
+  writeBackRollback: (d,o,i,p,f) => HAS_APP ? window.apiWriteBackRollback(d,o,i,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{volume:"TEST",path:p,bytes:2677,blocks:1,backup:f}})),
   mounts: () => HAS_APP ? window.apiMounts() : Promise.resolve(JSON.stringify({ok:true,data:MOCK.mounts})),
   unmount: t => HAS_APP ? window.apiUnmount(t) : Promise.resolve(JSON.stringify({ok:true,data:{target:t}})),
   open: p => HAS_APP ? window.apiOpen(p) : Promise.resolve(JSON.stringify({ok:true,data:{path:p}})),
@@ -1321,7 +1325,8 @@ function renderDirRows(){
     const ico=isDir?'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7f8d99" stroke-width="1.7" style="vertical-align:-3px;margin-right:8px"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>'
       :'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7f8d99" stroke-width="1.7" style="vertical-align:-3px;margin-right:8px"><path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5"/></svg>';
     const act=(isDir?'<button class="btn sm" data-dir="'+esc(e.name)+'">打开</button>'
-      :'<button class="btn sm primary" data-prev="'+esc(e.name)+'">预览</button> <button class="btn sm" data-dl="'+esc(e.name)+'">导出</button>')
+      :'<button class="btn sm primary" data-prev="'+esc(e.name)+'">预览</button> <button class="btn sm" data-dl="'+esc(e.name)+'">导出</button>'
+        +(S.snap?"":' <button class="btn ghost sm" data-wb="'+esc(e.name)+'" title="把本地同尺寸文件覆盖到这个文件的数据块上">写回</button>'))
       +' <button class="btn ghost sm" data-info="'+esc(e.name)+'">详情</button>';
     const mt=e.mtime?new Date(e.mtime*1000).toLocaleDateString():"—";
     const checked=S.sel.has(e.name)?' checked':'';
@@ -1365,6 +1370,8 @@ function renderDirRows(){
       openApfsInfo((path==="/"?"":path)+"/"+b.dataset.info));
     el.querySelectorAll("[data-prev]").forEach(b=>b.onclick=()=>
       openPreview((path==="/"?"":path)+"/"+b.dataset.prev));
+    el.querySelectorAll("[data-wb]").forEach(b=>b.onclick=()=>
+      openWriteBack((path==="/"?"":path)+"/"+b.dataset.wb));
     el.querySelectorAll("tbody tr[data-row]").forEach(tr=>{
       const nm=tr.dataset.row, kind=tr.dataset.kind, full=(path==="/"?"":path)+"/"+nm;
       tr.onclick=ev=>{
@@ -1579,6 +1586,63 @@ function letterOptions(sel){
   let o="";
   for(let c=69;c<=90;c++){ const L=String.fromCharCode(c); o+='<option value="'+L+'"'+(sel===L?" selected":"")+'>'+L+':</option>'; }
   return o;
+}
+
+/* ===== 写回（破坏性操作）===== */
+// 流程固定：选文件 → 核对尺寸 → 红字确认 → 落备份 → 写 → 逐段回读由后端完成。
+// 这里不自动勾选任何东西，用户必须自己点亮那个勾。
+async function openWriteBack(fullPath){
+  const v=S.vol; if(!v) return;
+  if(S.snap) { toast("快照视图是只读历史，不能写回","err"); return; }
+  try{
+    const picked=await call(api.pickWriteFile);
+    const local=picked.path, lsize=picked.size;
+    // 先跟卷内尺寸对一眼：尺寸不等直接拦在界面上，不让用户以为"也许能行"
+    let eSize=null;
+    try{
+      const st=await call(api.apfsStat,v.dev,String(v.offset),String(v.fs_oid),fullPath,String(S.snap||""));
+      eSize=st&&st.size!=null?Number(st.size):null;
+    }catch(err){ /* 拿不到就走后端校验 */ }
+    const same = eSize===null || eSize===Number(lsize);
+    const warn = eSize===null ? "" :
+      (same? '<div class="hintline" style="margin:8px 0"><span>—</span><span>尺寸一致（'+fmtBytes(lsize)+'），可以写。</span></div>'
+            : '<div class="warn" style="margin:8px 0"><div>尺寸不一致：卷内 '+fmtBytes(eSize)+'，本地 '+fmtBytes(lsize)+'。原地写回不能改大小。</div></div>');
+    openModal('<h3>把本地文件写回卷内</h3>'
+      +'<p class="sub">目标：'+esc(fullPath)+'<br>来源：<span class="mono">'+esc(local)+'</span></p>'
+      +warn
+      +'<div class="warn" style="margin:8px 0"><div><b>这会直接改盘上的数据。</b>写之前会把原内容存到 <span class="mono">'+esc(local)+'.apfslens-orig</span>，写失败可以点「回滚」恢复；写成功但文件系统异常时，用同一份备份也写不回去。<br>建议先关掉其它可能读写这块盘的软件，并且不要在写入过程中拔盘。</div></div>'
+      +'<label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="wbAck" style="width:auto;margin-top:3px"><span>我确认要覆盖这个文件，并知道原内容只会留在上面那个备份文件里</span></label>'
+      +'<div class="end"><button class="btn ghost" data-close>取消</button>'
+      +'<button class="btn primary" id="wbGo" disabled>写回</button></div>');
+    const ack=$("#wbAck"), go=$("#wbGo");
+    ack.onchange=()=>{ go.disabled=!ack.checked; };
+    go.onclick=async()=>{
+      if(!same){ toast("尺寸不一致，已拒绝","err"); return; }
+      go.disabled=true; go.textContent="写入中…";
+      try{
+        const r=await call(api.writeBack,v.dev,String(v.offset),String(v.fs_oid),fullPath,local);
+        closeModal();
+        toast("已写回 "+fmtBytes(r.bytes)+"（"+r.blocks+" 段，逐段回读通过）。备份："+r.backup,"ok");
+        setTimeout(()=>{ if(confirm("现在刷新目录以显示新内容？")) browse(S.path||"/"); }, 600);
+        S.lastWB={dev:v.dev,off:String(v.offset),oid:String(v.fs_oid),path:fullPath,local:local,backup:r.backup};
+      }catch(e){
+        go.disabled=false; go.textContent="重试写回";
+        const bak=(S.lastWB&&S.lastWB.backup)||(local+".apfslens-orig");
+        toast(e.message,"err");
+        openModal('<h3>写回失败</h3><p class="sub">'+esc(e.message)+'</p>'
+          +'<p class="sub">原内容备份在 <span class="mono">'+esc(bak)+'</span>。如果已经写进去了一部分，点「回滚」把原内容写回去。</p>'
+          +'<div class="end"><button class="btn ghost" data-close>知道了</button>'
+          +'<button class="btn" id="wbBack">回滚</button></div>');
+        $("#wbBack").onclick=async()=>{
+          $("#wbBack").disabled=true; $("#wbBack").textContent="回滚中…";
+          try{
+            const r2=await call(api.writeBackRollback,v.dev,String(v.offset),String(v.fs_oid),fullPath,local);
+            closeModal(); toast("已回滚 "+fmtBytes(r2.bytes),"ok"); browse(S.path||"/");
+          }catch(e2){ toast("回滚也失败了："+e2.message,"err"); }
+        };
+      }
+    };
+  }catch(e){ if(e.message) toast(e.message,"err"); }
 }
 
 async function mountThisVolume(v){
