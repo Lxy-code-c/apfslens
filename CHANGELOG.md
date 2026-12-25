@@ -1,3 +1,16 @@
+## 1.0.22
+- **Windows 图形界面接入「真写入」**：不用再开命令行。文件列表里每个条目多了「改名」「删除」两个按钮，工具栏多了「新建文件夹」与「新建文件…」：
+  - 新建文件夹：弹窗填名字 → 建目录 inode（无 DSTREAM）+ 目录项 + 父目录子项数 +1 + 卷 `num_directories` +1。
+  - 新建文件：先选本地文件，再填卷内文件名；同名已存在时勾「覆盖」即改大小写入，旧数据块回收。
+  - 改名：只填名字＝原地改名，填 `子目录/新名字`＝同卷内移动；禁止把目录移进自己或子孙。
+  - 删除：文件直接删；目录只删空目录，非空明确拒绝，不做递归删除。
+- 引擎跨平台化：`wdev` 的设备句柄从 `*os.File` 改成 `wBackend` 接口（`ReadAt`/`WriteAt`/`Sync`）。Windows 侧 `winDevice` 补 `Sync()`（`FlushFileBuffers`），于是同一套写入引擎在 Linux/macOS（`*os.File`）和 Windows（`winDevice`）上跑同一份代码，`src/windows` 里的引擎文件与 `src/cross` 逐字相同。
+- 修 Windows 设备读缓存导致写入后回读读到旧内容的问题：写盘后按 4K 块范围失效重叠缓存（`invalidateCache`）。不修的话引擎自己的「写完回读校验」会误判失败并把一次成功写入整批回滚。
+- 写入流程（GUI）：先关掉同一块盘的只读缓存句柄 → 单独 `openWinDeviceRW` 开可写句柄 → 解析容器/卷 → 引擎操作 → `commit`（递增 checkpoint）→ `Sync` 落盘 → 释放只读缓存让界面刷新。提交前任何失败整批丢弃，盘上零改动。
+- 单独新增 `src/windows/writeops_windows.go`（`apiApfsMkdir`/`apiApfsRename`/`apiApfsDelete`/`apiApfsPutFile`/`apiPickPutFile`），RPC 表与 WebView2 绑定同步登记；界面用 `S.snap` 判断快照视图，快照下不显示任何写按钮。
+- 新增测试 `TestApfsWriteNonFileBackend`：用一个**不是 `*os.File`** 的设备对象跑「建目录 → 写文件 → 改名 → 删文件 → 删目录」全套，每步 `apfsck` 校验——这正是 Windows 图形界面走的那条路径。
+- 复测：`go vet` 干净、`go test ./`（含 apfsck 集成用例）全通过、linux/darwin/windows 交叉编译通过；三个架构的 GUI exe 均为 `subsystem=2 (GUI)` 且带 `.rsrc`。
+
 ## 1.0.21
 - **新增目录与改名能力（命令行）**：`--write-mkdir` 新建目录、`--write-rename` 改名/跨目录移动、`--write-del` 现在也能删空目录（非空目录明确拒绝）。
   - 建目录：插入目录 inode（无 DSTREAM 扩展字段，子项数写 0——写 1 会被 `apfsck` 当成已有 1 个子项）+ 目录项 + 父目录子项数 +1，卷的 `num_directories` +1、`next_obj_id` +1。

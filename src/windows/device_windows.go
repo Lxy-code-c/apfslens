@@ -391,7 +391,47 @@ func (d *winDevice) writeRawAligned(buf []byte, off int64) (int, error) {
 	if _, err := d.writeRawAbs(tmp, d.base+start); err != nil {
 		return 0, fmt.Errorf("写入失败：%v", err)
 	}
+	// 写完必须让 4K 读缓存失效：否则引擎写入后回读校验会读到旧内容，
+	// 把一次成功的写入误判成失败并整批回滚。
+	d.invalidateCache(off, int64(len(buf)))
 	return len(buf), nil
+}
+
+// invalidateCache 丢掉与 [off, off+n) 重叠的 4K 缓存块（off 为设备内相对偏移）。
+func (d *winDevice) invalidateCache(off, n int64) {
+	if n <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k := range d.cache {
+		if k+4096 > off && k < off+n {
+			delete(d.cache, k)
+		}
+	}
+	out := d.cacheLRU[:0]
+	for _, k := range d.cacheLRU {
+		if _, ok := d.cache[k]; ok {
+			out = append(out, k)
+		}
+	}
+	d.cacheLRU = out
+}
+
+// Sync 把写缓存交给系统刷到介质。GUI 写入流程在 commit 之后调用，
+// 保证界面刷新前数据已经落盘。
+func (d *winDevice) Sync() error {
+	d.mu.Lock()
+	h := d.h
+	closed := d.closed
+	d.mu.Unlock()
+	if closed || h == 0 {
+		return nil
+	}
+	if err := windows.FlushFileBuffers(h); err != nil {
+		return fmt.Errorf("刷盘失败：%v%s", err, hintForErr(err))
+	}
+	return nil
 }
 
 // WriteAt 满足 io.WriterAt，供 rawWriter 之类的顺序写使用。

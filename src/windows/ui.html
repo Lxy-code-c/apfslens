@@ -584,6 +584,11 @@ const api = {
   pickWriteFile: () => HAS_APP ? window.apiPickWriteFile() : Promise.resolve(JSON.stringify({ok:true,data:{path:"C:\\Users\\me\\Downloads\\修好的.heic",size:2677}})),
   writeBack: (d,o,i,p,f) => HAS_APP ? window.apiWriteBack(d,o,i,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{volume:"TEST",path:p,bytes:2677,blocks:1,backup:f+".apfslens-orig"}})),
   writeBackRollback: (d,o,i,p,f) => HAS_APP ? window.apiWriteBackRollback(d,o,i,p,f) : Promise.resolve(JSON.stringify({ok:true,data:{volume:"TEST",path:p,bytes:2677,blocks:1,backup:f}})),
+  pickPutFile: () => HAS_APP ? window.apiPickPutFile() : Promise.resolve(JSON.stringify({ok:true,data:{path:"C:\\Users\\me\\Downloads\\todo.txt",name:"todo.txt",size:1234}})),
+  apfsMkdir: (d,o,i,p) => HAS_APP ? window.apiApfsMkdir(d,o,i,p) : Promise.resolve(JSON.stringify({ok:true,data:{path:p,verified:true,volume:"TEST",xid:1}})),
+  apfsRename: (d,o,i,a,b) => HAS_APP ? window.apiApfsRename(d,o,i,a,b) : Promise.resolve(JSON.stringify({ok:true,data:{from:a,to:b,verified:true}})),
+  apfsDelete: (d,o,i,p) => HAS_APP ? window.apiApfsDelete(d,o,i,p) : Promise.resolve(JSON.stringify({ok:true,data:{path:p,verified:true}})),
+  apfsPutFile: (d,o,i,p,f,r) => HAS_APP ? window.apiApfsPutFile(d,o,i,p,f,r||"") : Promise.resolve(JSON.stringify({ok:true,data:{path:p,bytes:1234,verified:true}})),
   mounts: () => HAS_APP ? window.apiMounts() : Promise.resolve(JSON.stringify({ok:true,data:MOCK.mounts})),
   unmount: t => HAS_APP ? window.apiUnmount(t) : Promise.resolve(JSON.stringify({ok:true,data:{target:t}})),
   open: p => HAS_APP ? window.apiOpen(p) : Promise.resolve(JSON.stringify({ok:true,data:{path:p}})),
@@ -1337,7 +1342,9 @@ function renderDirRows(){
     const act=(isDir?'<button class="btn sm" data-dir="'+esc(e.name)+'">打开</button>'
       :'<button class="btn sm primary" data-prev="'+esc(e.name)+'">预览</button> <button class="btn sm" data-dl="'+esc(e.name)+'">导出</button>'
         +(S.snap?"":' <button class="btn ghost sm" data-wb="'+esc(e.name)+'" title="把本地同尺寸文件覆盖到这个文件的数据块上">写回</button>'))
-      +' <button class="btn ghost sm" data-info="'+esc(e.name)+'">详情</button>';
+      +' <button class="btn ghost sm" data-info="'+esc(e.name)+'">详情</button>'
+      +(S.snap?"":' <button class="btn ghost sm" data-ren="'+esc(e.name)+'" title="改名，或填一个别的目录把它移过去">改名</button>'
+        +' <button class="btn ghost sm" data-rm="'+esc(e.name)+'" title="'+(isDir?'删除空目录':'删除文件')+'">删除</button>');
     const mt=e.mtime?new Date(e.mtime*1000).toLocaleDateString():"—";
     const checked=S.sel.has(e.name)?' checked':'';
     return '<tr data-row="'+esc(e.name)+'" data-kind="'+(isDir?'dir':'file')+'" style="cursor:'+(isDir?'pointer':'default')+'"><td style="width:34px;padding-right:0"><input type="checkbox" data-sel="'+esc(e.name)+'"'+checked+(isDir?' disabled':'')+' style="width:auto;vertical-align:-2px"></td>'
@@ -1358,6 +1365,8 @@ function renderDirRows(){
     +'<button class="btn sm" id="btnSelExp">导出选中（<b id="selN">'+S.sel.size+'</b>）</button>'
     +'<button class="btn ghost sm" id="btnSelClear">清空选择</button>'
     +'<button class="btn ghost sm" id="btnCopyDir" title="复制当前目录路径">复制路径</button>'
+    +(S.snap?"":'<button class="btn sm" id="btnMkdir" title="在当前目录里新建一个文件夹">新建文件夹</button>'
+      +'<button class="btn sm" id="btnPut" title="把本地文件写进当前目录（可以覆盖成不同大小）">新建文件…</button>')
     +'<span class="dim" id="dirStat" style="font-size:12px;margin-left:auto"></span>'
     +'</div>';
   const emptyMsg = q
@@ -1368,7 +1377,7 @@ function renderDirRows(){
   $("#apfsTable").innerHTML=tools+'<div class="tbl"><table>'
     +'<thead><tr><th style="width:34px"></th><th style="width:48%">名称</th><th style="width:16%">大小</th><th style="width:16%">修改时间</th><th style="width:14%">操作</th></tr></thead>'
     +'<tbody>'+(rows||'<tr><td colspan="5" class="dim" style="padding:28px;text-align:center;line-height:1.8">'+emptyMsg+'</td></tr>')+'</tbody></table></div>'
-    +'<div class="dim" style="font-size:12px;margin-top:10px;line-height:1.7">只读浏览 · 点文件夹、或点「打开」进下一层 · 双击文件可直接预览 · 点「← 上一级」或按 Backspace 返回 · 隐藏项（. 开头的系统垃圾）已自动不显示</div>'
+    +'<div class="dim" style="font-size:12px;margin-top:10px;line-height:1.7">'+(S.snap?"快照视图：只读历史，不能改任何东西":"浏览 + 真写入 · 新建文件夹/新建文件/改名/删除都直接改盘上的结构，每次写入都会递增检查点；写坏的镜像用「详情」里的信息发我")+' · 点文件夹、或点「打开」进下一层 · 双击文件可直接预览 · 点「← 上一级」或按 Backspace 返回 · 隐藏项（. 开头的系统垃圾）已自动不显示</div>'
     +(ents.length>LIMIT?'<div id="moreWrap" style="padding:12px;text-align:center"><button class="btn sm" id="btnMoreRows">还有 '+(ents.length-LIMIT)+' 项没显示，点这里继续显示</button></div>':'');
 
   const wireRows=el=>{
@@ -1382,6 +1391,10 @@ function renderDirRows(){
       openPreview((path==="/"?"":path)+"/"+b.dataset.prev));
     el.querySelectorAll("[data-wb]").forEach(b=>b.onclick=()=>
       openWriteBack((path==="/"?"":path)+"/"+b.dataset.wb));
+    el.querySelectorAll("[data-ren]").forEach(b=>b.onclick=()=>
+      openRename((path==="/"?"":path)+"/"+b.dataset.ren, b.closest("tr")?.dataset.kind==="dir"));
+    el.querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>
+      openDelete((path==="/"?"":path)+"/"+b.dataset.rm, b.closest("tr")?.dataset.kind==="dir"));
     el.querySelectorAll("tbody tr[data-row]").forEach(tr=>{
       const nm=tr.dataset.row, kind=tr.dataset.kind, full=(path==="/"?"":path)+"/"+nm;
       tr.onclick=ev=>{
@@ -1415,6 +1428,10 @@ function renderDirRows(){
   }
   const so=$("#dirSort");
   if(so) so.onchange=()=>{ S.sort=so.value; renderDirRows(); };
+  const bm=$("#btnMkdir");
+  if(bm) bm.onclick=()=>openMkdir(path);
+  const bp=$("#btnPut");
+  if(bp) bp.onclick=()=>openPutFile(path);
   const se=$("#btnSelExp");
   if(se) se.onclick=()=>exportSelected(path);
   const sc=$("#btnSelClear");
@@ -1596,6 +1613,133 @@ function letterOptions(sel){
   let o="";
   for(let c=69;c<=90;c++){ const L=String.fromCharCode(c); o+='<option value="'+L+'"'+(sel===L?" selected":"")+'>'+L+':</option>'; }
   return o;
+}
+
+/* ===== 真写入：新建文件夹 / 新建文件 / 改名 / 删除 =====
+   这四个操作会直接改盘上的结构：改元数据 + 写一个新的检查点（旧的还留着，
+   所以写坏了还有退路）。界面这边只负责把参数问清楚、确认一次、然后刷新目录，
+   真正的校验与回滚都在后端（任何一步失败都会整批回滚，盘上不留半个改动）。 */
+function apfsWriteCtx(){
+  const v=S.vol;
+  if(!v) return null;
+  if(S.snap){ toast("快照视图是只读历史，不能改","err"); return null; }
+  return {dev:v.dev, off:String(v.offset), oid:String(v.fs_oid)};
+}
+function joinAPFS(dir,name){
+  dir = dir==="/" ? "" : dir;
+  return dir+"/"+name;
+}
+function afterWrite(msg){
+  closeModal();
+  toast(msg,"ok");
+  const cur=S.path||"/";
+  setTimeout(()=>{ browse(cur); }, 450);
+}
+function writeWarnBox(extra){
+  return '<div class="warn" style="margin:10px 0"><div><b>这会直接改盘上的数据。</b>'+extra
+    +'每次写入都会写一个新的检查点（旧的检查点还在，写坏了还有退路），但请不要在写入过程中拔盘，并先关掉其它可能读写这块盘的软件。</div></div>';
+}
+
+async function openMkdir(dirPath){
+  const c=apfsWriteCtx(); if(!c) return;
+  openModal('<h3>新建文件夹</h3>'
+    +'<p class="sub">位置：<span class="mono">'+esc(dirPath==="/"?"/":dirPath)+'</span></p>'
+    +'<div class="field"><label>文件夹名</label><input id="mkName" value="新建文件夹" autocomplete="off"></div>'
+    +'<p class="sub">建好后这个目录的子项数会 +1，卷里的目录计数也会 +1（apfsck 会核对这个数）。</p>'
+    +writeWarnBox("新建目录只写元数据，不占数据块。")
+    +'<div class="end"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="mkGo">创建</button></div>');
+  const inp=$("#mkName"); if(inp){ inp.focus(); inp.select(); }
+  const go=()=>{
+    const nm=($("#mkName").value||"").trim();
+    if(!nm){ toast("文件夹名不能为空","err"); return; }
+    if(nm.indexOf("/")>=0){ toast("名字里不能带 /","err"); return; }
+    const btn=$("#mkGo"); btn.disabled=true; btn.textContent="创建中…";
+    call(api.apfsMkdir,c.dev,c.off,c.oid,joinAPFS(dirPath,nm)).then(r=>{
+      afterWrite("已创建文件夹 "+(r.path||nm)+(r.verified===false?"（回读没查到，请刷新确认）":""));
+    }).catch(e=>{ btn.disabled=false; btn.textContent="创建"; toast(e.message,"err"); });
+  };
+  $("#mkGo").onclick=go;
+  if(inp) inp.onkeydown=e=>{ if(e.key==="Enter") go(); };
+}
+
+async function openPutFile(dirPath){
+  const c=apfsWriteCtx(); if(!c) return;
+  let picked=null;
+  try{ picked=await call(api.pickPutFile); }catch(e){ if(e.message) toast(e.message,"err"); return; }
+  const local=picked.path, baseName=picked.name||(local.split(/[\\\/]/).pop()||"new.txt");
+  openModal('<h3>把本地文件写进卷里</h3>'
+    +'<p class="sub">位置：<span class="mono">'+esc(dirPath==="/"?"/":dirPath)+'</span><br>来源：<span class="mono">'+esc(local)+'</span>（'+fmtBytes(picked.size)+'）</p>'
+    +'<div class="field"><label>卷内文件名</label><input id="putName" value="'+esc(baseName)+'" autocomplete="off"></div>'
+    +'<label style="display:flex;gap:8px;align-items:flex-start;margin:6px 0"><input type="checkbox" id="putRe" style="width:auto;margin-top:3px"><span>同名文件已存在时覆盖它（覆盖可以改大小，旧数据块会回收）</span></label>'
+    +writeWarnBox("新建文件会分配新的数据块并写进目录树，卷上会出现一个真实的文件。")
+    +'<div class="end"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="putGo">写入</button></div>');
+  $("#putGo").onclick=()=>{
+    const nm=($("#putName").value||"").trim();
+    if(!nm){ toast("文件名不能为空","err"); return; }
+    if(nm.indexOf("/")>=0){ toast("名字里不能带 /","err"); return; }
+    const re=$("#putRe").checked?"1":"";
+    const btn=$("#putGo"); btn.disabled=true; btn.textContent="写入中…";
+    call(api.apfsPutFile,c.dev,c.off,c.oid,joinAPFS(dirPath,nm),local,re).then(r=>{
+      afterWrite("已写入 "+(r.path||nm)+"："+fmtBytes(r.bytes)+(r.verified===false?"（回读尺寸对不上，请刷新核对）":"，回读校验通过"));
+    }).catch(e=>{
+      btn.disabled=false; btn.textContent="写入";
+      toast(e.message,"err");
+      openModal('<h3>写入没成功</h3><p class="sub">'+esc(e.message)+'</p>'
+        +'<p class="sub">引擎在提交（commit）之前的任何失败都会丢弃全部改动，盘上不会留下半个文件。如果是「已存在同名文件」，勾上覆盖再试一次。</p>'
+        +'<div class="end"><button class="btn ghost" data-close>知道了</button></div>');
+    });
+  };
+}
+
+async function openRename(fullPath, isDir){
+  const c=apfsWriteCtx(); if(!c) return;
+  const segs=fullPath.split("/").filter(Boolean);
+  const nm=segs.pop()||"";
+  const parent="/"+segs.join("/");
+  openModal('<h3>改名 / 移动</h3>'
+    +'<p class="sub">原位置：<span class="mono">'+esc(fullPath)+'</span>'+(isDir?'（目录）':'')+'</p>'
+    +'<div class="field"><label>新名字</label><input id="rnName" value="'+esc(nm)+'" autocomplete="off"></div>'
+    +'<p class="sub">只填名字＝在原地改名。填 <span class="mono">子目录/新名字</span> 表示移动到这个卷里的另一个目录（目标目录必须在同一个卷内）。</p>'
+    +writeWarnBox("改名要重写 inode 的名字扩展字段；跨目录移动时两边父目录的子项数一减一增。")
+    +'<div class="end"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="rnGo">确定</button></div>');
+  const inp=$("#rnName"); if(inp){ inp.focus(); inp.select(); }
+  const go=()=>{
+    const v=($("#rnName").value||"").trim();
+    if(!v){ toast("新名字不能为空","err"); return; }
+    if(v===nm){ toast("名字没变","err"); return; }
+    const target = v.indexOf("/")>=0 ? (v.charAt(0)==="/"? v : (parent==="/"?"":parent)+"/"+v) : joinAPFS(parent===""?"/":parent,v);
+    const btn=$("#rnGo"); btn.disabled=true; btn.textContent="改名中…";
+    call(api.apfsRename,c.dev,c.off,c.oid,fullPath,target).then(r=>{
+      afterWrite("已改名为 "+(r.to||target)+(r.verified===false?"（回读没查到新名字）":"，回读确认存在"));
+    }).catch(e=>{ btn.disabled=false; btn.textContent="确定"; toast(e.message,"err"); });
+  };
+  $("#rnGo").onclick=go;
+  if(inp) inp.onkeydown=e=>{ if(e.key==="Enter") go(); };
+}
+
+async function openDelete(fullPath, isDir){
+  const c=apfsWriteCtx(); if(!c) return;
+  openModal('<h3>删除'+(isDir?"空目录":"文件")+'</h3>'
+    +'<p class="sub">目标：<span class="mono">'+esc(fullPath)+'</span></p>'
+    +writeWarnBox(isDir
+      ? "只删空目录：目录里还有东西时会明确拒绝，不会递归删。"
+      : "删除会把这个文件的数据块放回空闲池，并把目录里的那条记录清掉；同名文件之后就查不到了。")
+    +'<label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="rmAck" style="width:auto;margin-top:3px"><span>我确认要删掉它'+(isDir?'（空目录）':'')+'</span></label>'
+    +'<div class="end"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="rmGo" disabled>删除</button></div>');
+  const ack=$("#rmAck"), go=$("#rmGo");
+  ack.onchange=()=>{ go.disabled=!ack.checked; };
+  go.onclick=()=>{
+    go.disabled=true; go.textContent="删除中…";
+    call(api.apfsDelete,c.dev,c.off,c.oid,fullPath).then(r=>{
+      afterWrite("已删除 "+fullPath+(r.verified?"（回读已查不到）":"（回读仍能查到，请再刷新核对）"));
+    }).catch(e=>{
+      go.disabled=false; go.textContent="删除";
+      toast(e.message,"err");
+      openModal('<h3>没删掉</h3><p class="sub">'+esc(e.message)+'</p>'
+        +'<p class="sub">常见原因：目录里还有内容（本版只支持删空目录）、路径不存在、或者卷是只读/加密未解锁。删除失败时盘上没有任何改动。</p>'
+        +'<div class="end"><button class="btn ghost" data-close>知道了</button></div>');
+    });
+  };
 }
 
 /* ===== 写回（破坏性操作）===== */

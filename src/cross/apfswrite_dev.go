@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 )
 
@@ -66,8 +65,16 @@ func apfsCksumOK(b []byte) bool {
 // 块设备：带内存日志的可回滚写入
 // ---------------------------------------------------------------------------
 
+// wBackend 是可写块设备的抽象：Linux/macOS 传 *os.File，Windows 传
+// winDevice（它自己有 ReadAt/WriteAt/Sync，句柄不是 *os.File）。
+type wBackend interface {
+	ReadAt(p []byte, off int64) (int, error)
+	WriteAt(p []byte, off int64) (int, error)
+	Sync() error
+}
+
 type wdev struct {
-	f     *os.File
+	f     wBackend
 	base  int64
 	bs    int
 	dirty map[uint64][]byte
@@ -76,7 +83,7 @@ type wdev struct {
 	last  map[uint64][]byte // 提交后用于回读校验
 }
 
-func openWDev(f *os.File, base int64, bs int) *wdev {
+func openWDev(f wBackend, base int64, bs int) *wdev {
 	return &wdev{f: f, base: base, bs: bs, dirty: map[uint64][]byte{}, orig: map[uint64][]byte{}, last: map[uint64][]byte{}}
 }
 
