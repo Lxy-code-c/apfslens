@@ -7,6 +7,7 @@
 - 扩展记录树：允许删空根叶子（非根叶子仍拒绝），并修正页脚重算条件——物理树（extentref）也是变长 KV，key 数必须跟着改，原先按「物理树」整体跳过导致页脚计数错。
 - 新增 `src/cross/dev_windows.go`：补上 Windows 的设备长度探测（`GetFileInformationByHandle` + `IOCTL_DISK_GET_LENGTH_INFO`），跨平台命令行版现在可以交叉编译到 Windows，`--write-put` / `--write-del` / `--write-back` 在 Windows 命令行同样可用（图形界面版的按钮仍待接）。
 - 边界（明确拒绝，不冒险）：加密卷、快照视图、卷上有快照、稀疏/压缩/硬链接/克隆、非 ASCII 文件名、B 树叶子放不下（不分裂节点）、父目录不存在。不建目录、不改名。
+- 写入前检查卷的 `unmount_time`：为 0 时提醒「这卷没干净卸载过，若正被系统挂载使用，写盘会与系统缓存冲突」，只提醒不强行拒绝。
 - 新增抗畸形用例 `TestApfsWriteCorruptImageNoPanic`：随机改字节 200 次 + 把元数据区 8 字节整段填 0xFF 200 次，写入路径从不 panic（该校验依赖 checkpoint 与对象校验和，坏结构一律拒绝）。
 - 复测：cross `go vet` 干净、`go test ./...` 全通过（含 apfsck 集成用例）、linux/macOS/Windows 三平台交叉编译通过。
 

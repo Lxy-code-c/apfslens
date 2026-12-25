@@ -78,7 +78,8 @@ type wEngine struct {
 	// 已暂存的位图/CIB 块
 	bitmaps map[uint64][]byte
 
-	allocCount uint64 // 本事务新分配的块数
+	allocCount uint64   // 本事务新分配的块数
+	warnings   []string // 不致命但要提醒用户的判断
 }
 
 type wEphMap struct {
@@ -117,6 +118,12 @@ func openWEngine(d *wdev, c *apfsContainer, v *apfsVolume) (*wEngine, error) {
 		return nil, fmt.Errorf("卷超级块魔数不对")
 	}
 	w.vsbRaw = raw
+
+	// unmount_time 为 0 说明这卷没被干净卸载过（也可能正被系统挂着）。
+	// 被系统挂载中使用时写盘会与内核缓存互相打架，这里只提醒、不强行拒绝。
+	if le64(raw, 0x40) == 0 {
+		w.warnings = append(w.warnings, "该卷 unmount_time 为 0：看起来没有干净卸载过。如果它此刻正被系统挂载使用，写入会与系统缓存冲突，请先卸载再写。")
+	}
 	return w, nil
 }
 

@@ -133,6 +133,9 @@ func cliWritePut(args []string) int {
 		fmt.Fprintf(os.Stderr, "准备写入失败：%v\n", err)
 		return 1
 	}
+	for _, msg := range w.warnings {
+		fmt.Fprintf(os.Stderr, "提醒：%s\n", msg)
+	}
 	if err := w.PutFile(apfsPath, data, replace); err != nil {
 		fmt.Fprintf(os.Stderr, "写入失败（未提交，盘上没有任何改动）：%v\n", err)
 		return 1
@@ -180,6 +183,9 @@ func cliWriteDel(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "准备写入失败：%v\n", err)
 		return 1
+	}
+	for _, msg := range w.warnings {
+		fmt.Fprintf(os.Stderr, "提醒：%s\n", msg)
 	}
 	if err := w.DeletePath(apfsPath); err != nil {
 		fmt.Fprintf(os.Stderr, "删除失败（未提交）：%v\n", err)
