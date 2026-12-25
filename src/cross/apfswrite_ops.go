@@ -540,6 +540,27 @@ func (w *wEngine) DeletePath(path string) error {
 		return err
 	}
 	now := uint64(time.Now().UnixNano())
+	drecVal, ok, err := w.catGet(dirKey)
+	if err != nil {
+		return err
+	}
+	if !ok || len(drecVal) < 18 {
+		return fmt.Errorf("目标不存在：%s", name)
+	}
+	id := le64(drecVal, 0)
+	inode, ok, err := w.catGet(wKeyHeader(id, recTypeInode))
+	if err != nil {
+		return err
+	}
+	if !ok || len(inode) < 92 {
+		return fmt.Errorf("目标 inode 记录缺失（%d）", id)
+	}
+	if le16(inode, 80)&0xf000 == 0x4000 { // 目录走 rmdir 逻辑
+		if err := w.deleteDir(dirKey, now); err != nil {
+			return fmt.Errorf("删目录失败：%w", err)
+		}
+		return w.bumpDirInode(dirID, -1, now)
+	}
 	if err := w.deleteFile(dirID, dirKey, now); err != nil {
 		return err
 	}

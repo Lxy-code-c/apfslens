@@ -116,8 +116,12 @@ apfslens-linux-x64 --write-back /path/disk.img 0 "/照片/IMG_0001.HEIC" ~/Downl
 apfslens-linux-x64 --write-put /path/disk.img <分区偏移> "/notes/todo.txt" ./todo.txt
 # 覆盖成不同大小
 apfslens-linux-x64 --write-put /path/disk.img <分区偏移> "/notes/todo.txt" ./todo2.txt --replace
-# 删除
+# 删除（空目录也能删，非空目录会被拒绝）
 apfslens-linux-x64 --write-del /path/disk.img <分区偏移> "/notes/todo.txt"
+# 新建目录
+apfslens-linux-x64 --write-mkdir /path/disk.img <分区偏移> "/notes/archive"
+# 改名（同目录改名、跨目录移动都算；目标已存在会拒绝）
+apfslens-linux-x64 --write-rename /path/disk.img <分区偏移> "/notes/todo.txt" "/notes/done.txt"
 # 一个容器里有多个卷时指定卷名或卷序号
 apfslens-linux-x64 --write-put disk.img 0 "/a.txt" ./a.txt --vol TEST
 ```
@@ -128,10 +132,11 @@ apfslens-linux-x64 --write-put disk.img 0 "/a.txt" ./a.txt --vol TEST
 
 - 加密卷、快照视图、**卷上存在快照** → 拒绝；
 - 稀疏文件、decmpfs 压缩文件、硬链接、APFS 克隆 → 拒绝（要先化解这些共享关系）；
-- 只支持「父目录已存在」的普通文件；不建目录、不改名、不动权限与时间之外的其他属性；
+- 只支持「父目录已存在」的普通文件与空目录；能建目录、能改名/移动，但**不改权限、不改属主、不做符号链接**；改目录名时子项跟着走，但不支持把目录移进自己或自己的子目录；
 - **文件名只支持 ASCII**：中文名要走 Unicode 规范化与哈希，没把握前不写，会明确报「暂不支持非 ASCII 文件名」；
 - **不分裂 B 树节点**：目标叶子放不下就直接拒绝（报「节点剩余空间不足」），不会硬塞；
-- 每次只处理一个文件；不支持并发写同一个卷。
+- 每次只处理一个文件或一个目录；不支持并发写同一个卷。
+- 删除目录要求目录为空（先删里面的东西），不做递归删除。
 
 验证口径：用 `apfsprogs` 的 `mkapfs` 造镜像、`apfsck` 查结构，覆盖新建单文件 / 10 KB 多块文件 / 0 字节空文件 / 覆盖改小 / 删除 / 删除后再建 / 连续 10 个事务（checkpoint 环绕）全部 `apfsck` 退出 0，并用只读解析层回读逐字节比对一致。测试见 `src/cross/apfswrite_test.go`（需要 `APFS_MKFS`、`APFS_CK` 两个环境变量指向这两个工具，不设就跳过）。
 

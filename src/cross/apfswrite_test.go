@@ -339,3 +339,99 @@ func TestApfsWriteCorruptImageNoPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestApfsWriteMkdirRenameRmdir(t *testing.T) {
+	mkfs, ck := apfsTools(t)
+	img := newTestImage(t, mkfs)
+	data := []byte("hello apfs dir\n")
+
+	// 建目录
+	writeOp(t, img, func(w *wEngine) error { return w.Mkdir("/docs") })
+	apfsckOK(t, ck, img)
+
+	// 目录里建文件
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/docs/a.txt", data, false) })
+	apfsckOK(t, ck, img)
+
+	// 同目录改名
+	writeOp(t, img, func(w *wEngine) error { return w.Rename("/docs/a.txt", "/docs/b.txt") })
+	apfsckOK(t, ck, img)
+	if _, err := readVerbatim(t, img, "/docs/a.txt"); err == nil {
+		t.Fatalf("改名后旧路径仍在")
+	}
+	if got, err := readVerbatim(t, img, "/docs/b.txt"); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("改名后内容不对：%v", err)
+	}
+
+	// 跨目录移动（文件挪回根）
+	writeOp(t, img, func(w *wEngine) error { return w.Rename("/docs/b.txt", "/b.txt") })
+	apfsckOK(t, ck, img)
+	if got, err := readVerbatim(t, img, "/b.txt"); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("跨目录移动后内容不对：%v", err)
+	}
+
+	// 目录改名（此时 /docs 已空）
+	writeOp(t, img, func(w *wEngine) error { return w.Rename("/docs", "/documents") })
+	apfsckOK(t, ck, img)
+	if _, err := readVerbatim(t, img, "/documents/b2.txt"); err == nil {
+		t.Fatalf("不存在的文件居然读到了")
+	}
+
+	// 非空目录不能删
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/documents/c.txt", data, false) })
+	apfsckOK(t, ck, img)
+	if err := func() error {
+		f, err := os.OpenFile(img, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fi, _ := f.Stat()
+		c, err := openAPFSContainer(io.NewSectionReader(f, 0, fi.Size()), fi.Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := openWEngine(openWDev(f, 0, int(c.bs)), c, c.volumes[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.DeletePath("/documents")
+	}(); err == nil {
+		t.Fatalf("非空目录应当拒绝删除")
+	}
+
+	// 清空后删目录
+	writeOp(t, img, func(w *wEngine) error { return w.DeletePath("/documents/c.txt") })
+	writeOp(t, img, func(w *wEngine) error { return w.DeletePath("/documents") })
+	apfsckOK(t, ck, img)
+}
+
+func TestInodeNameRoundTrip(t *testing.T) {
+	v, err := wInodeVal(77, 2, 0x8000|0o644, "old.txt", 10, 4096, 123, inodeNoRsrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nv, err := setInodeName(v, "a-much-longer-new-name.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 除了名字，其它头部字节必须原样
+	if !bytes.Equal(v[:92], nv[:92]) {
+		t.Fatalf("改名动到了 inode 头")
+	}
+	// 名字段里能读到新名字（NAME 字段数据以 0 结尾）
+	if !bytes.Contains(nv, []byte("a-much-longer-new-name.txt\x00")) {
+		t.Fatalf("新名字没写进去")
+	}
+	if bytes.Contains(nv, []byte("old.txt\x00")) {
+		t.Fatalf("旧名字还留着")
+	}
+	// 再改回短名字也不该出错
+	back, err := setInodeName(nv, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(back, []byte("s\x00")) || bytes.Contains(back, []byte("old.txt")) {
+		t.Fatalf("再改回短名字失败")
+	}
+}

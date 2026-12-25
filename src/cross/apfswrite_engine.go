@@ -630,6 +630,22 @@ func (w *wEngine) catInsert(key, val []byte) error {
 	return w.putNode(n)
 }
 
+// catUpdate 把已存在键的值换掉（键与位置都不变），只用于改 inode、改目录项这类原地更新。
+func (w *wEngine) catUpdate(key, val []byte) error {
+	leaf, idx, err := w.catFind(key)
+	if err != nil {
+		return err
+	}
+	if idx < 0 {
+		return fmt.Errorf("要改的 catalog 记录不存在")
+	}
+	leaf.node.recs[idx].val = append([]byte(nil), val...)
+	if _, err := leaf.node.rebuild(); err != nil {
+		return err
+	}
+	return w.putNode(leaf.node)
+}
+
 // catDelete 从 catalog 里删一条记录。
 func (w *wEngine) catDelete(key []byte) error {
 	leaf, idx, err := w.catFind(key)

@@ -17,39 +17,31 @@ import (
 //go:embed ui.html
 var uiFS embed.FS
 
-const appVersion = "1.0.20"
+const appVersion = "1.0.21"
 
 func main() {
 	// 写回是破坏性操作，只提供命令行入口，且不弹窗、不开界面。
 	// 注意先判长度：不带参数的启动（双击 .app / 桌面快捷方式）os.Args 只有一项，
 	// 直接取 os.Args[1] 会 panic —— 这是 GUI 版一启动就崩的原因。
-	if len(os.Args) > 1 && os.Args[1] == "--write-back" {
-		os.Exit(cliWriteBack(os.Args[2:]))
+	cmds := []struct {
+		flag string
+		run  func([]string) int
+	}{
+		{"--write-back", cliWriteBack},
+		{"--write-put", cliWritePut},
+		{"--write-del", cliWriteDel},
+		{"--write-mkdir", cliWriteMkdir},
+		{"--write-rename", cliWriteRename},
+		{"--webdav", cliWebDAV},
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--write-put" {
-		os.Exit(cliWritePut(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "--write-del" {
-		os.Exit(cliWriteDel(os.Args[2:]))
-	}
-	for i, a := range os.Args[1:] {
-		if a == "--write-back" {
-			os.Exit(cliWriteBack(os.Args[i+2:]))
+	for i, a := range os.Args {
+		if i == 0 {
+			continue
 		}
-	}
-	for i, a := range os.Args[1:] {
-		if a == "--write-put" {
-			os.Exit(cliWritePut(os.Args[i+2:]))
-		}
-	}
-	for i, a := range os.Args[1:] {
-		if a == "--write-del" {
-			os.Exit(cliWriteDel(os.Args[i+2:]))
-		}
-	}
-	for i, a := range os.Args[1:] {
-		if a == "--webdav" {
-			os.Exit(cliWebDAV(os.Args[i+2:]))
+		for _, c := range cmds {
+			if a == c.flag {
+				os.Exit(c.run(os.Args[i+1:]))
+			}
 		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -1,3 +1,12 @@
+## 1.0.21
+- **新增目录与改名能力（命令行）**：`--write-mkdir` 新建目录、`--write-rename` 改名/跨目录移动、`--write-del` 现在也能删空目录（非空目录明确拒绝）。
+  - 建目录：插入目录 inode（无 DSTREAM 扩展字段，子项数写 0——写 1 会被 `apfsck` 当成已有 1 个子项）+ 目录项 + 父目录子项数 +1，卷的 `num_directories` +1、`next_obj_id` +1。
+  - 改名：删旧目录项、插新目录项（保留文件号与创建时间）、重写 inode 的 NAME 扩展字段与 `parent_id`；跨目录时两边父目录子项数一减一增。`setInodeName` 只改 NAME 那一段数据、其余字节原样保留，长度变化时重算 8 字节对齐。
+  - 防呆：不允许把目录移进自己或自己的子目录（沿 parent 链回溯判断）；目标已存在、源不存在、父目录不存在、目录非空都明确报错，且都在提交前拒绝（盘上零改动）。
+- 主入口的参数分发改成表驱动（`--write-*` / `--webdav` 一张表），以后加命令不用再复制三段 for 循环。
+- 测试：新增 `TestApfsWriteMkdirRenameRmdir`（建目录→目录内建文件→同目录改名→跨目录移动→目录改名→非空拒绝删除→删文件→删空目录，每步 `apfsck` 校验）与 `TestInodeNameRoundTrip`（长名↔短名互换，inode 头 92 字节不动）。
+- 复测：`go vet` 干净、`go test ./...` 全通过、linux/macOS/Windows 交叉编译通过。
+
 ## 1.0.20
 - **新增真写入能力（命令行）**：`--write-put` 新建文件、`--replace` 覆盖成不同大小、`--write-del` 删除文件。不再是只能同尺寸替换。实现方式为「原地改元数据 + 递增 checkpoint」：目录树插/删目录项与 inode、file extent 与 extentref 登记/注销、空间位图标记/释放、重算 Fletcher-64 校验和与页脚计数、checkpoint 映射块与卷超级块写进环里下两个槽；所有改动块先进内存日志，任何一步失败整批回滚，盘上不留半截。
 - 校验口径：`mkapfs` 造镜像 + `apfsck` 查结构。新建单文件、10 KB 多块文件、0 字节空文件、覆盖改小、删除、删除后同名重建、连续 10 个事务（checkpoint 环绕）全部 `apfsck` 退出 0，只读解析层回读逐字节一致。新增 `src/cross/apfswrite_test.go`（`APFS_MKFS`/`APFS_CK` 未设时跳过）。
