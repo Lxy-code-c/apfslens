@@ -14,6 +14,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,5 +236,106 @@ func TestApfsWriteEmptyFile(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("空文件读出了 %d 字节", len(got))
+	}
+}
+
+// 畸形镜像不得 panic：随机改字节后，写入路径要么拒绝、要么正常返回。
+// 畸形镜像不得 panic：随机改字节 / 把元数据区整段填 0xFF 后，
+// 写入路径要么拒绝、要么正常返回，绝不能把进程打崩。
+func TestApfsWriteCorruptImageNoPanic(t *testing.T) {
+	src := os.Getenv("APFS_SEED_IMG")
+	if src == "" {
+		mkfs, _ := apfsTools(t)
+		src = newTestImage(t, mkfs)
+	}
+	img := t.TempDir() + "/c.img"
+	if b, err := os.ReadFile(src); err == nil {
+		if err := os.WriteFile(img, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(img, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	size := fi.Size()
+	rnd := rand.New(rand.NewSource(7))
+	for i := 0; i < 200; i++ {
+		off := int64(rnd.Intn(int(size)))
+		if rnd.Intn(4) != 0 {
+			off = int64(rnd.Intn(2 << 20))
+		}
+		var old [1]byte
+		if _, err := f.ReadAt(old[:], off); err != nil {
+			continue
+		}
+		if _, err := f.WriteAt([]byte{byte(rnd.Intn(256))}, off); err != nil {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("改坏偏移 %d 后 panic：%v", off, r)
+				}
+			}()
+			c, err := openAPFSContainer(io.NewSectionReader(f, 0, size), size)
+			if err != nil || len(c.volumes) == 0 {
+				return
+			}
+			v := c.volumes[0]
+			if v.OpenErr != "" {
+				return
+			}
+			w, err := openWEngine(openWDev(f, 0, int(c.bs)), c, v)
+			if err != nil {
+				return
+			}
+			_ = w.PutFile("/x.txt", []byte("hi"), false)
+		}()
+		if _, err := f.WriteAt(old[:], off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 第二轮：把元数据区里的 8 字节整段填成 0xFF，专门打节点头与计数。
+	for i := 0; i < 200; i++ {
+		off := int64(rnd.Intn(512 << 10))
+		old := make([]byte, 8)
+		if _, err := f.ReadAt(old, off); err != nil {
+			continue
+		}
+		bad := make([]byte, 8)
+		for j := range bad {
+			bad[j] = 0xFF
+		}
+		if _, err := f.WriteAt(bad, off); err != nil {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("把偏移 %d 的 8 字节填 0xFF 后 panic：%v", off, r)
+				}
+			}()
+			c, err := openAPFSContainer(io.NewSectionReader(f, 0, size), size)
+			if err != nil || len(c.volumes) == 0 {
+				return
+			}
+			v := c.volumes[0]
+			if v.OpenErr != "" {
+				return
+			}
+			w, err := openWEngine(openWDev(f, 0, int(c.bs)), c, v)
+			if err != nil {
+				return
+			}
+			_ = w.PutFile("/x.txt", []byte("hi"), false)
+		}()
+		if _, err := f.WriteAt(old, off); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
