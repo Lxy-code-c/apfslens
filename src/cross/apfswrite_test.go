@@ -1,0 +1,239 @@
+package main
+
+// 「真写入」的测试。
+//
+// 纯单元测试不依赖外部工具；集成测试需要 mkapfs 与 apfsck
+// （linux-apfs/apfsprogs），用环境变量给出路径才跑：
+//
+//	APFS_MKFS=/tmp/apfsprogs/mkapfs/mkapfs \
+//	APFS_CK=/tmp/apfsprogs/apfsck/apfsck go test -run TestApfsWrite -v
+//
+// 集成测试的判定口径是 apfsck 静默退出 0（文件系统结构自洽）
+// 加上只读解析层回读内容一致（数据真的写对了）。
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestDrecHashAsciiOnly(t *testing.T) {
+	h, err := drecHash("hello.txt")
+	if err != nil {
+		t.Fatalf("ASCII 名字不该报错：%v", err)
+	}
+	if h == 0 {
+		t.Fatalf("哈希不该是 0")
+	}
+	// 同一个名字必须稳定，大小写不同必须不同（大小写敏感卷靠这个区分）。
+	h2, _ := drecHash("hello.txt")
+	if h != h2 {
+		t.Fatalf("同一名字两次哈希不一致：%08x vs %08x", h, h2)
+	}
+	h3, _ := drecHash("Hello.txt")
+	if h == h3 {
+		t.Fatalf("大小写不同却哈希相同：%08x", h)
+	}
+	// 非 ASCII 目前明确不支持，必须报错而不是悄悄写坏目录项。
+	if _, err := drecHash("中文.txt"); err == nil {
+		t.Fatalf("非 ASCII 名字应当被拒绝")
+	}
+}
+
+func TestCRC32CKnownVector(t *testing.T) {
+	// CRC-32C 的标准校验值：字符串 "123456789" → 0xE3069283。
+	// apfsCRC32C 不做事后取反，所以用「初值取反 + 结果取反」的方式对上标准值。
+	crc := apfsCRC32C(0xFFFFFFFF, []byte("123456789"))
+	if got := ^crc; got != 0xE3069283 {
+		t.Fatalf("CRC32C 校验值不对：%08x，期望 e3069283", got)
+	}
+}
+
+func TestSplitPath(t *testing.T) {
+	dir, name, err := splitPath("/a/b/c.txt")
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	if name != "c.txt" || dir != "a/b" {
+		t.Fatalf("结果不对：dir=%q name=%q", dir, name)
+	}
+	// 根目录下的文件：父目录为空字符串。
+	if dir, name, err = splitPath("/hello.txt"); err != nil || dir != "" || name != "hello.txt" {
+		t.Fatalf("根下文件解析不对：%v dir=%q name=%q", err, dir, name)
+	}
+	// 结尾多余的斜杠会被去掉，不会产生空名字。
+	if _, name, err = splitPath("/a/"); err != nil || name != "a" {
+		t.Fatalf("结尾斜杠处理不对：%v name=%q", err, name)
+	}
+	if _, _, err := splitPath("/"); err == nil {
+		t.Fatalf("根路径应当被拒绝")
+	}
+	if _, _, err := splitPath(""); err == nil {
+		t.Fatalf("空路径应当被拒绝")
+	}
+}
+
+// ---------- 集成测试 ----------
+
+func apfsTools(t *testing.T) (mkfs, ck string) {
+	t.Helper()
+	mkfs, ck = os.Getenv("APFS_MKFS"), os.Getenv("APFS_CK")
+	if mkfs == "" || ck == "" {
+		t.Skip("未设置 APFS_MKFS / APFS_CK，跳过集成测试")
+	}
+	if _, err := os.Stat(mkfs); err != nil {
+		t.Skipf("mkapfs 不可用：%v", err)
+	}
+	if _, err := os.Stat(ck); err != nil {
+		t.Skipf("apfsck 不可用：%v", err)
+	}
+	return mkfs, ck
+}
+
+func newTestImage(t *testing.T, mkfs string) string {
+	t.Helper()
+	img := filepath.Join(t.TempDir(), "t.img")
+	f, err := os.Create(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(64 << 20); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if out, err := exec.Command(mkfs, "-L", "TEST", img).CombinedOutput(); err != nil {
+		t.Fatalf("mkapfs 失败：%v %s", err, out)
+	}
+	return img
+}
+
+func apfsckOK(t *testing.T, ck, img string) {
+	t.Helper()
+	out, err := exec.Command(ck, img).CombinedOutput()
+	if err != nil {
+		t.Fatalf("apfsck 不通过：%v\n%s", err, out)
+	}
+}
+
+func writeOp(t *testing.T, img string, fn func(w *wEngine) error) {
+	t.Helper()
+	f, err := os.OpenFile(img, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	size := fi.Size()
+	c, err := openAPFSContainer(io.NewSectionReader(f, 0, size), size)
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	if len(c.volumes) == 0 {
+		t.Fatal("没有卷")
+	}
+	d := openWDev(f, 0, int(c.bs))
+	w, err := openWEngine(d, c, c.volumes[0])
+	if err != nil {
+		t.Fatalf("准备写入失败：%v", err)
+	}
+	if err := fn(w); err != nil {
+		t.Fatalf("操作失败：%v", err)
+	}
+	if err := w.commit(); err != nil {
+		t.Fatalf("提交失败：%v", err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readVerbatim(t *testing.T, img, path string) ([]byte, error) {
+	t.Helper()
+	f, err := os.Open(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	return readBackFile(f, 0, fi.Size(), path)
+}
+
+func TestApfsWritePutReplaceDelete(t *testing.T) {
+	mkfs, ck := apfsTools(t)
+	img := newTestImage(t, mkfs)
+
+	data := bytes.Repeat([]byte("apfslens-write\n"), 400) // 6000 字节，跨两个块
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/t1.bin", data, false) })
+	apfsckOK(t, ck, img)
+	got, err := readVerbatim(t, img, "/t1.bin")
+	if err != nil {
+		t.Fatalf("回读失败：%v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("回读内容不一致：%d vs %d 字节", len(got), len(data))
+	}
+
+	// 不改大小以外的覆盖：尺寸变小，旧数据块必须释放，父目录子项数不能变。
+	small := []byte("x")
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/t1.bin", small, true) })
+	apfsckOK(t, ck, img)
+	if got, err := readVerbatim(t, img, "/t1.bin"); err != nil || !bytes.Equal(got, small) {
+		t.Fatalf("覆盖后回读不对：%v %q", err, got)
+	}
+
+	// 删除：目录项、inode、扩展记录、数据块位图都要一起收回。
+	writeOp(t, img, func(w *wEngine) error { return w.DeletePath("/t1.bin") })
+	apfsckOK(t, ck, img)
+	if _, err := readVerbatim(t, img, "/t1.bin"); err == nil {
+		t.Fatalf("删除后仍能读到文件")
+	}
+
+	// 删除后同名重建（会被当成新文件）。
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/t1.bin", data, false) })
+	apfsckOK(t, ck, img)
+	if got, err := readVerbatim(t, img, "/t1.bin"); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("重建后回读不对：%v", err)
+	}
+}
+
+func TestApfsWriteRefusesExisting(t *testing.T) {
+	mkfs, _ := apfsTools(t)
+	img := newTestImage(t, mkfs)
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/a.txt", []byte("1"), false) })
+
+	f, err := os.OpenFile(img, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	c, err := openAPFSContainer(io.NewSectionReader(f, 0, fi.Size()), fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := openWDev(f, 0, int(c.bs))
+	w, err := openWEngine(d, c, c.volumes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutFile("/a.txt", []byte("2"), false); err == nil {
+		t.Fatalf("已存在的文件不加 replace 时应当被拒绝")
+	}
+}
+
+func TestApfsWriteEmptyFile(t *testing.T) {
+	mkfs, ck := apfsTools(t)
+	img := newTestImage(t, mkfs)
+	writeOp(t, img, func(w *wEngine) error { return w.PutFile("/empty.bin", nil, false) })
+	apfsckOK(t, ck, img)
+	got, err := readVerbatim(t, img, "/empty.bin")
+	if err != nil {
+		t.Fatalf("回读失败：%v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("空文件读出了 %d 字节", len(got))
+	}
+}

@@ -1,3 +1,14 @@
+## 1.0.20
+- **新增真写入能力（命令行）**：`--write-put` 新建文件、`--replace` 覆盖成不同大小、`--write-del` 删除文件。不再是只能同尺寸替换。实现方式为「原地改元数据 + 递增 checkpoint」：目录树插/删目录项与 inode、file extent 与 extentref 登记/注销、空间位图标记/释放、重算 Fletcher-64 校验和与页脚计数、checkpoint 映射块与卷超级块写进环里下两个槽；所有改动块先进内存日志，任何一步失败整批回滚，盘上不留半截。
+- 校验口径：`mkapfs` 造镜像 + `apfsck` 查结构。新建单文件、10 KB 多块文件、0 字节空文件、覆盖改小、删除、删除后同名重建、连续 10 个事务（checkpoint 环绕）全部 `apfsck` 退出 0，只读解析层回读逐字节一致。新增 `src/cross/apfswrite_test.go`（`APFS_MKFS`/`APFS_CK` 未设时跳过）。
+- 开发中踩掉并固化下来的格式细节（都已写进代码注释）：对象头 `o_type` 在 0x18；checkpoint 映射项 40 字节、`fs_oid`/`oid`/`paddr` 在 16/24/32；定长 KV 节点 TOC 是 4 字节 `apfs_kvoff`；`apfs_omap_val` 的 paddr 在值内偏移 8；目录项键头 `obj_id_and_type` 是「类型占高 4 位」；`btn_free_space` 的 `off` 是已用 key 字节；CIB/CAB 的 chunk 数组起点 0x28；卷 SB 的 `fs_alloc_count` 在 0x58；目录项键是否带哈希由卷 incompat 位决定（不是节点标志）。
+- 修覆盖路径的父目录子项数：`--replace` 时旧目录项已删，`nchildren` 一增一减应抵消，原先净加 1 导致 `apfsck` 报 `wrong directory child count`。
+- 修删除路径的空间位图回写：原先 `flushSpaceman` 只在「分配过块」时执行，纯删除操作释放了块却不写回位图，`apfsck` 报 `bad allocation bitmap`。
+- 扩展记录树：允许删空根叶子（非根叶子仍拒绝），并修正页脚重算条件——物理树（extentref）也是变长 KV，key 数必须跟着改，原先按「物理树」整体跳过导致页脚计数错。
+- 新增 `src/cross/dev_windows.go`：补上 Windows 的设备长度探测（`GetFileInformationByHandle` + `IOCTL_DISK_GET_LENGTH_INFO`），跨平台命令行版现在可以交叉编译到 Windows，`--write-put` / `--write-del` / `--write-back` 在 Windows 命令行同样可用（图形界面版的按钮仍待接）。
+- 边界（明确拒绝，不冒险）：加密卷、快照视图、卷上有快照、稀疏/压缩/硬链接/克隆、非 ASCII 文件名、B 树叶子放不下（不分裂节点）、父目录不存在。不建目录、不改名。
+- 复测：cross `go vet` 干净、`go test ./...` 全通过（含 apfsck 集成用例）、linux/macOS/Windows 三平台交叉编译通过。
+
 ## 1.0.19
 - 修掉写回备份的致命错误：`Original()` 原来先试 `ReadAt(buf, 0)`，而文件数据块在容器里的物理偏移根本不是 0，容器头又恰好不短于文件、不报错——备份文件里存的其实是超级块。用户以为有回滚，真回滚时写进去的是垃圾。现在一律按数据段逐段读，并用真实镜像校验备份 sha256 与文件内容一致。
 - 写完回读改成「先全部写 → Sync 落盘 → 再逐段读回」，避免同句柄读到页缓存冒充介质校验通过；`offsetWriter` 同步转发 Sync。
