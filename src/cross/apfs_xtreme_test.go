@@ -196,6 +196,11 @@ func TestXManyFilesOneDir(t *testing.T) {
 		t.Fatalf("一个都没建成就失败了：%v", lastErr)
 	}
 	t.Logf("一个目录里成功建了 %d 个文件，第 %d 个报：%v", made, made+1, lastErr)
+	// 回归底线：catalog 叶节点能分裂之后，64MiB 小卷至少能塞进 100 个文件（分裂前只有 11 个）。
+	// 现在卡住的位置是 extentref 树（每文件一条 extent 记录），那棵树还没做分裂。
+	if made < 100 {
+		t.Fatalf("catalog 分裂退化：只建了 %d 个文件就满了", made)
+	}
 	apfsckOK(t, ck, img)
 	// 已建的文件必须都还能读，且内容对。
 	for _, i := range []int{0, made / 2, made - 1} {

@@ -30,6 +30,7 @@ type omapRec struct {
 	oid   uint64
 	xid   uint64
 	paddr uint64
+	flags uint32
 }
 
 type wChunk struct {
@@ -409,13 +410,15 @@ func (w *wEngine) loadOmapIndex() error {
 	return nil
 }
 
-// paddrOf 把一个虚拟对象号换成物理块号（取不超过当前事务的最大 xid）。
+// paddrOf 把一个虚拟对象号换成物理块号（取不超过「本事务即将提交的 xid」的最大 xid）。
+// 上限给到 xid+1，是因为分裂出来的新节点要等 commit 才换 xid，期间 refreshInfo 还得查得到。
 func (w *wEngine) paddrOf(oid uint64) (uint64, error) {
+	lim := w.xid + 1 // 分裂出来的新节点要等 commit 才换 xid，期间查询也给到 xid+1
 	i := sort.Search(len(w.omapIdx), func(i int) bool {
 		if w.omapIdx[i].oid != oid {
 			return w.omapIdx[i].oid > oid
 		}
-		return w.omapIdx[i].xid > w.xid
+		return w.omapIdx[i].xid > lim
 	})
 	// 回退到同一 oid 里 xid 最大的那条
 	best := -1
@@ -423,7 +426,7 @@ func (w *wEngine) paddrOf(oid uint64) (uint64, error) {
 		if w.omapIdx[j].oid != oid {
 			break
 		}
-		if w.omapIdx[j].xid <= w.xid {
+		if w.omapIdx[j].xid <= lim {
 			best = j
 			break
 		}
@@ -625,6 +628,10 @@ func (w *wEngine) catInsert(key, val []byte) error {
 	copy(n.recs[pos+1:], n.recs[pos:])
 	n.recs[pos] = wrec{key: append([]byte(nil), key...), val: append([]byte(nil), val...)}
 	if _, err := n.rebuild(); err != nil {
+		// 放不下：根就是叶子的话，切两片 + 建新根，而不是直接报错
+		if errors.Is(err, errNoRoom) {
+			return w.catInsertSplit(leaf, n.recs)
+		}
 		return err
 	}
 	return w.putNode(n)
@@ -858,6 +865,43 @@ func (w *wEngine) allocBlocks(n uint64) (uint64, error) {
 	return 0, errNoSpace
 }
 
+// adjustVsbBlocks 调整卷超级块里的 fs_alloc_count（apfsck 会拿它跟实际占用块数比对）。
+func (w *wEngine) adjustVsbBlocks(delta int64) {
+	cur := le64(w.vsbRaw, 0x58)
+	if delta >= 0 {
+		put64(w.vsbRaw, 0x58, cur+uint64(delta))
+		return
+	}
+	d := uint64(-delta)
+	if cur > d {
+		put64(w.vsbRaw, 0x58, cur-d)
+	}
+}
+
+// freeBlocks 把 paddr 起的 n 块还给空间管理器（清位图；计数在 flushSpaceman 里重算）。
+func (w *wEngine) freeBlocks(paddr, n uint64) error {
+	for _, c := range w.chunks {
+		if paddr < c.addr || paddr+n > c.addr+uint64(c.count) {
+			continue
+		}
+		for i := uint64(0); i < n; i++ {
+			off := paddr - c.addr + i
+			if off >= uint64(c.count) {
+				return fmt.Errorf("要释放的块 %d 不在这个 chunk 范围里", paddr+i)
+			}
+			bitSetOff(c.bmap, off)
+		}
+		w.bitmaps[c.bmapAddr] = c.bmap
+		if w.allocCount >= n {
+			w.allocCount -= n
+		} else {
+			w.allocCount = 0
+		}
+		return nil
+	}
+	return fmt.Errorf("要释放的块 %d 不在任何 chunk 里", paddr)
+}
+
 // writeData 把 data 写到 paddr 开始的连续块里。
 func (w *wEngine) writeData(paddr uint64, data []byte) error {
 	for off := 0; off < len(data); off += w.bs {
@@ -933,7 +977,7 @@ func (w *wEngine) flushSpaceman() error {
 
 // refreshInfo 重算某棵树的根节点页脚（记录数、节点数、最长键/值）。
 // apfsck 会严格比对 key_count 与 node_count，改了树就必须重算。
-func (w *wEngine) refreshInfo(rootP uint64) error {
+func (w *wEngine) refreshInfo(rootP uint64, virtual bool) error {
 	var nodes, keys, maxKey, maxVal int
 	var walk func(p uint64, depth int) error
 	walk = func(p uint64, depth int) error {
@@ -961,7 +1005,16 @@ func (w *wEngine) refreshInfo(rootP uint64) error {
 			if len(r.val) < 8 {
 				return fmt.Errorf("内部节点损坏")
 			}
-			if err := walk(le64(r.val, 0), depth+1); err != nil {
+			child := le64(r.val, 0)
+			if virtual {
+				// catalog 的子指针是「虚拟对象号」，要过一遍对象映射才拿得到块号
+				p, err := w.paddrOf(child)
+				if err != nil {
+					return err
+				}
+				child = p
+			}
+			if err := walk(child, depth+1); err != nil {
 				return err
 			}
 		}
@@ -994,12 +1047,12 @@ func (w *wEngine) commit() error {
 		return err
 	}
 	if catRoot, err := w.paddrOf(uint64(w.v.sb.RootTreeOid)); err == nil {
-		if err := w.refreshInfo(catRoot); err != nil {
+		if err := w.refreshInfo(catRoot, true); err != nil {
 			return err
 		}
 	}
 	if extRoot, err := w.extRoot(); err == nil {
-		if err := w.refreshInfo(extRoot); err != nil {
+		if err := w.refreshInfo(extRoot, false); err != nil {
 			return err
 		}
 	}
